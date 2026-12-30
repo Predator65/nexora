@@ -4,10 +4,14 @@
 
 ![Nexora arayüzü](docs/preview.png)
 
+![Nexora konsolu](docs/console.png)
+
 Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya alt kenarında bulunan tek bir kompakt kapsülde birleştirir.
 
 ## Özellikler
 
+- Ekranın kenarına birleşen çentik formu, yarı saydam cam katmanları ve yumuşak geçişler.
+- Ada içinde Bash komutları çalıştıran, çıktı gösteren ve çalışma dizini seçilebilen konsol.
 - MPRIS uyumlu medya oynatıcılarında parça ve sanatçı bilgisi, oynatma kontrolleri.
 - Birden fazla etkinliğin aynı anda gösterilmesi.
 - 5–60 dakika odak ön ayarları, ilerleme çubuğu ve süre sonu bildirimi.
@@ -18,7 +22,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.1.0_all.deb
+sudo apt install ./nexora_0.2.0_all.deb
 nexora
 ```
 
@@ -34,6 +38,7 @@ python3 nexora.py
 ```sh
 nexora show --edge top
 nexora toggle
+nexora console
 nexora timer --minutes 25
 nexora status
 nexora stop
@@ -41,6 +46,8 @@ nexora quit
 ```
 
 Kapsüle tıklayarak genişlet; sağ tıklayarak veya Ayarlar düğmesiyle konumu ve odak süresini değiştir.
+
+Konsol, etkileşimsiz Bash komutlarını çalıştırır. `cd` ile dizin değiştirebilir, `clear` ile çıktıyı temizleyebilirsin. Tam ekran TUI ve etkileşimli terminal programları için sistem terminalini kullan. Cam görünümü yarı saydam gradyan ve ışık katmanlarından oluşur. Arka plan bulanıklığı masaüstü ortamına bağlıdır.
 
 ## Paket oluşturma
 

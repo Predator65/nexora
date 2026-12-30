@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Nexora: a native Linux desktop activity capsule."""
 import argparse
+import codecs
 import json
 import math
 import os
 import sys
 import shutil
+import shlex
 import time
 from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.1.0'
+VERSION = '0.2.0'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -124,10 +126,109 @@ class Text(QtWidgets.QLabel):
         painter.drawText(self.rect(), int(QtCore.Qt.AlignmentFlag.AlignVCenter | QtCore.Qt.AlignmentFlag.AlignLeft), text)
 
 
+class Console(QtWidgets.QWidget):
+    """A small, asynchronous shell command console inside Nexora."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.directory = Path.home()
+        self.decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+        self.process = QtCore.QProcess(self)
+        self.process.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.MergedChannels)
+        self.process.readyReadStandardOutput.connect(self.read_output)
+        self.process.finished.connect(self.finished)
+        self.process.errorOccurred.connect(self.error)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+        self.location = QtWidgets.QLabel(objectName='caption')
+        layout.addWidget(self.location)
+        self.output = QtWidgets.QPlainTextEdit(readOnly=True, objectName='consoleOutput')
+        self.output.setMaximumBlockCount(300)
+        self.output.setPlainText('Nexora Shell · Bash\nBir komut gir ve Enter’a bas.')
+        layout.addWidget(self.output, 1)
+        line = QtWidgets.QHBoxLayout()
+        self.input = QtWidgets.QLineEdit(placeholderText='Komut yaz…', objectName='consoleInput')
+        self.input.returnPressed.connect(self.run)
+        line.addWidget(self.input, 1)
+        self.run_button = QtWidgets.QPushButton('Çalıştır', objectName='primary')
+        self.run_button.clicked.connect(self.run)
+        line.addWidget(self.run_button)
+        self.stop_button = QtWidgets.QPushButton('Durdur')
+        self.stop_button.clicked.connect(self.process.kill)
+        self.stop_button.setEnabled(False)
+        line.addWidget(self.stop_button)
+        layout.addLayout(line)
+        self.update_location()
+
+    def update_location(self):
+        location = str(self.directory)
+        home = str(Path.home())
+        if location == home or location.startswith(home + '/'):
+            location = '~' + location[len(home):]
+        self.location.setText('KONSOL  ·  ' + location)
+
+    def append(self, text):
+        cursor = self.output.textCursor()
+        cursor.movePosition(QtGui.QTextCursor.MoveOperation.End)
+        cursor.insertText(text)
+        self.output.setTextCursor(cursor)
+        self.output.ensureCursorVisible()
+
+    def run(self):
+        if self.process.state() != QtCore.QProcess.ProcessState.NotRunning:
+            return
+        command = self.input.text().strip()
+        if not command:
+            return
+        self.input.clear()
+        if command == 'clear':
+            self.output.clear()
+            return
+        self.append('\n$ ' + command + '\n')
+        try:
+            words = shlex.split(command)
+        except ValueError as error:
+            self.append(str(error) + '\n')
+            return
+        if words and words[0] == 'cd' and len(words) <= 2:
+            target = Path(words[1]).expanduser() if len(words) == 2 else Path.home()
+            if not target.is_absolute():
+                target = self.directory / target
+            if target.is_dir():
+                self.directory = target.resolve()
+                self.update_location()
+            else:
+                self.append('Dizin bulunamadı.\n')
+            return
+        self.decoder.reset()
+        self.process.setWorkingDirectory(str(self.directory))
+        self.process.setStandardInputFile('/dev/null')
+        self.run_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
+        self.process.start('/bin/bash', ['-c', command])
+
+    def read_output(self):
+        data = self.decoder.decode(bytes(self.process.readAllStandardOutput()))
+        self.append(data[-32768:])
+
+    def finished(self, code, status):
+        self.read_output()
+        self.append(self.decoder.decode(b"", final=True))
+        self.append(f'\n[Çıkış: {code}]\n')
+        self.run_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+
+    def error(self, error):
+        if error == QtCore.QProcess.ProcessError.FailedToStart:
+            self.append('Komut başlatılamadı.\n')
+            self.run_button.setEnabled(True)
+            self.stop_button.setEnabled(False)
+
+
 class Island(QtWidgets.QWidget):
     def __init__(self, edge=None):
         flags = (QtCore.Qt.WindowType.FramelessWindowHint | QtCore.Qt.WindowType.Tool |
-                 QtCore.Qt.WindowType.WindowStaysOnTopHint | QtCore.Qt.WindowType.WindowDoesNotAcceptFocus)
+                 QtCore.Qt.WindowType.WindowStaysOnTopHint)
         super().__init__(None, flags)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -141,19 +242,20 @@ class Island(QtWidgets.QWidget):
         self.deadline = None
         self.completed = False
         self.expanded = False
+        self.console_open = False
         self.power = battery()
         self.media = Media(self)
         self.media.changed.connect(self.update_media)
         self.animation = QtCore.QPropertyAnimation(self, b'geometry', self)
-        self.animation.setDuration(200)
-        self.animation.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        self.animation.setDuration(320)
+        self.animation.setEasingCurve(QtCore.QEasingCurve.Type.OutQuart)
         self.setStyleSheet('''
             QWidget { color: #f2f4f8; font-family: "Inter", "DejaVu Sans", sans-serif; font-size: 12px; }
             QLabel#caption { color: #a5aebf; font-size: 10px; font-weight: 600; }
             QLabel#title { color: #f0f3fa; font-size: 14px; font-weight: 700; }
             QLabel#secondary { color: #a7b1c2; font-size: 11px; }
             QLabel#number { color: #b8d7ff; font-size: 18px; font-weight: 700; }
-            QPushButton { background: #242b36; border: 1px solid #303947; border-radius: 12px; padding: 8px 12px; font-weight: 600; }
+            QPushButton { background: rgba(215, 231, 255, 25); border: 1px solid rgba(215, 231, 255, 43); border-radius: 12px; padding: 8px 12px; font-weight: 600; }
             QPushButton:hover { background: #343e4e; border-color: #4c5d75; }
             QPushButton:pressed { background: #425167; }
             QPushButton:disabled { color: #626b7a; background: #1b2029; border-color: #252c36; }
@@ -161,16 +263,18 @@ class Island(QtWidgets.QWidget):
             QPushButton#header:hover { background: #222a35; }
             QPushButton#primary { background: #b8d7ff; color: #142031; border: 0; }
             QPushButton#primary:hover { background: #d0e5ff; }
-            QFrame#card { background: #1c222c; border: 1px solid #2b3544; border-radius: 17px; }
+            QFrame#card { background: rgba(191, 213, 255, 19); border: 1px solid rgba(223, 236, 255, 47); border-radius: 17px; }
+            QPlainTextEdit#consoleOutput, QLineEdit#consoleInput { background: rgba(4, 11, 23, 128); border: 1px solid rgba(210, 230, 255, 48); border-radius: 11px; padding: 9px; font-family: "DejaVu Sans Mono"; font-size: 11px; color: #dcecff; selection-background-color: #426490; }
             QProgressBar { border: 0; border-radius: 3px; background: #343e4e; }
             QProgressBar::chunk { border-radius: 3px; background: #b8d7ff; }
         ''')
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(6, 6, 6, 6)
+        root.setContentsMargins(20, 3, 20, 8)
         root.setSpacing(5)
         root.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetNoConstraint)
         self.header = QtWidgets.QPushButton(objectName='header', cursor=QtCore.Qt.CursorShape.PointingHandCursor)
-        self.header.setFixedHeight(36)
+        self.header.setFixedHeight(35)
+        self.header.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         self.header.clicked.connect(self.toggle)
         root.addWidget(self.header)
         self.details = QtWidgets.QWidget()
@@ -212,10 +316,37 @@ class Island(QtWidgets.QWidget):
         footer.addWidget(self.power_label, 1)
         settings = QtWidgets.QPushButton('Ayarlar', toolTip='Nexora ayarları')
         settings.clicked.connect(lambda: self.menu(settings.rect().bottomLeft(), settings))
+        console_button = QtWidgets.QPushButton("⌘  Konsol")
+        console_button.clicked.connect(self.open_console)
+        footer.addWidget(console_button)
         footer.addWidget(settings)
         details.addLayout(footer)
-        root.addWidget(self.details)
-        self.details.hide()
+        self.stack = QtWidgets.QStackedWidget()
+        self.stack.addWidget(self.details)
+        terminal_page = QtWidgets.QWidget()
+        terminal_layout = QtWidgets.QVBoxLayout(terminal_page)
+        terminal_layout.setContentsMargins(5, 0, 5, 5)
+        terminal_card = QtWidgets.QFrame(objectName='card')
+        terminal_card_layout = QtWidgets.QVBoxLayout(terminal_card)
+        terminal_card_layout.setContentsMargins(0, 0, 0, 0)
+        self.console = Console()
+        terminal_card_layout.addWidget(self.console)
+        terminal_layout.addWidget(terminal_card, 1)
+        back = QtWidgets.QPushButton('‹  Etkinliklere dön')
+        back.clicked.connect(self.close_console)
+        terminal_layout.addWidget(back)
+        self.stack.addWidget(terminal_page)
+        root.addWidget(self.stack)
+        self.stack.hide()
+        self.content_effect = QtWidgets.QGraphicsOpacityEffect(self.stack)
+        self.stack.setGraphicsEffect(self.content_effect)
+        self.content_effect.setOpacity(1)
+        self.content_effect.setEnabled(False)
+        self.fade = QtCore.QPropertyAnimation(self.content_effect, b'opacity', self)
+        self.fade.setDuration(220)
+        self.fade.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        self.fade.finished.connect(self.finish_transition)
+        self.animation.finished.connect(self.finish_transition)
 
         self.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self.menu)
@@ -249,35 +380,90 @@ class Island(QtWidgets.QWidget):
 
     def target_rect(self, expanded):
         area = QtWidgets.QApplication.primaryScreen().availableGeometry()
-        width = min(area.width() - 12, 356 if expanded else 280)
-        height = 300 if expanded else 48
+        width = min(area.width(), (590 if self.console_open else 404) if expanded else 280)
+        height = min(area.height(), (365 if self.console_open else 304) if expanded else 43)
         x = area.x() + (area.width() - width) // 2
-        y = area.y() + 8 if self.edge == 'top' else area.bottom() - height - 7
+        y = area.y() if self.edge == 'top' else area.bottom() - height + 1
         return QtCore.QRect(x, y, width, height)
 
     def reposition(self, *_):
         self.animation.stop()
+        self.fade.stop()
         self.setGeometry(self.target_rect(self.expanded))
+        self.stack.setVisible(self.expanded)
+        self.content_effect.setEnabled(False)
+        self.update()
 
     def paintEvent(self, event):
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        rect = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        painter.setPen(QtGui.QPen(QtGui.QColor('#3b4657'), 1))
-        painter.setBrush(QtGui.QColor('#131820'))
-        painter.drawRoundedRect(rect, 23, 23)
+        width, height = self.width(), self.height()
+        if self.edge == 'bottom':
+            painter.translate(0, height)
+            painter.scale(1, -1)
+        shoulder, radius = 17, min(25, height / 2)
+        outline = QtGui.QPainterPath()
+        outline.moveTo(0, 0)
+        outline.lineTo(width, 0)
+        outline.cubicTo(width - 12, 0, width - shoulder, 8, width - shoulder, radius)
+        outline.lineTo(width - shoulder, height - radius)
+        outline.quadTo(width - shoulder, height - 1, width - shoulder - radius, height - 1)
+        outline.lineTo(shoulder + radius, height - 1)
+        outline.quadTo(shoulder, height - 1, shoulder, height - radius)
+        outline.lineTo(shoulder, radius)
+        outline.cubicTo(shoulder, 8, 12, 0, 0, 0)
+        outline.closeSubpath()
+        glass = QtGui.QLinearGradient(0, 0, width * .75, height)
+        glass.setColorAt(0, QtGui.QColor(66, 83, 113, 238))
+        glass.setColorAt(.35, QtGui.QColor(20, 31, 50, 223))
+        glass.setColorAt(1, QtGui.QColor(9, 16, 31, 237))
+        painter.fillPath(outline, glass)
+        light = QtGui.QLinearGradient(0, 0, width, height)
+        light.setColorAt(0, QtGui.QColor(225, 241, 255, 175))
+        light.setColorAt(.45, QtGui.QColor(161, 192, 245, 46))
+        light.setColorAt(1, QtGui.QColor(220, 236, 255, 105))
+        painter.setPen(QtGui.QPen(QtGui.QBrush(light), 1.2))
+        painter.drawPath(outline)
 
-    def toggle(self):
-        self.expanded = not self.expanded
-        self.details.setVisible(self.expanded)
+    def finish_transition(self):
+        if self.animation.state() == QtCore.QAbstractAnimation.State.Running or self.fade.state() == QtCore.QAbstractAnimation.State.Running:
+            return
+        self.stack.setVisible(self.expanded)
+        self.content_effect.setEnabled(False)
+
+    def transition(self):
         self.update_header()
         self.animation.stop()
+        self.fade.stop()
         if self.reduced_motion:
             self.reposition()
             return
+        self.content_effect.setEnabled(True)
+        self.stack.show()
+        self.fade.setStartValue(0.0 if self.expanded else 1.0)
+        self.fade.setEndValue(1.0 if self.expanded else 0.0)
         self.animation.setStartValue(self.geometry())
         self.animation.setEndValue(self.target_rect(self.expanded))
         self.animation.start()
+        self.fade.start()
+
+    def toggle(self):
+        self.expanded = not self.expanded
+        self.transition()
+
+    def open_console(self):
+        self.console_open = True
+        self.expanded = True
+        self.stack.setCurrentIndex(1)
+        self.transition()
+        self.show()
+        self.activateWindow()
+        self.console.input.setFocus()
+
+    def close_console(self):
+        self.console_open = False
+        self.stack.setCurrentIndex(0)
+        self.transition()
 
     def refresh_power(self):
         self.power = battery()
@@ -298,6 +484,8 @@ class Island(QtWidgets.QWidget):
 
     def update_header(self):
         parts = ['◈']
+        if self.console_open and self.expanded:
+            parts.append('KONSOL')
         if self.deadline:
             seconds = self.seconds_remaining()
             parts.append(f'{seconds // 60:02d}:{seconds % 60:02d}')
@@ -362,6 +550,7 @@ class Island(QtWidgets.QWidget):
         motion = menu.addAction('Azaltılmış hareket', self.toggle_motion)
         motion.setCheckable(True)
         motion.setChecked(self.reduced_motion)
+        menu.addAction('Konsol', self.open_console)
         menu.addSeparator()
         menu.addAction('Çıkış', QtWidgets.QApplication.instance().quit)
         menu.exec((source or self).mapToGlobal(point))
@@ -383,7 +572,7 @@ class Island(QtWidgets.QWidget):
         self.reposition()
 
     def status(self):
-        return {'version': VERSION, 'edge': self.edge, 'expanded': self.expanded,
+        return {'version': VERSION, 'edge': self.edge, 'expanded': self.expanded, 'console': self.console_open,
                 'media': self.media.title, 'playing': self.media.playing,
                 'timer_seconds': self.seconds_remaining(), 'battery': self.power}
 
@@ -394,6 +583,8 @@ def command(island, request):
         island.set_edge(request['edge'])
     if action == 'toggle':
         island.toggle()
+    elif action == 'console':
+        island.open_console()
     elif action == 'timer':
         minutes = int(request['minutes'])
         if not 1 <= minutes <= 1440:
@@ -436,7 +627,7 @@ def send_request(request):
 
 def main():
     parser = argparse.ArgumentParser(description='Nexora — Linux etkinlik adası')
-    parser.add_argument('command', nargs='?', default='show', choices=['show', 'toggle', 'timer', 'stop', 'status', 'quit'])
+    parser.add_argument('command', nargs='?', default='show', choices=['show', 'toggle', 'console', 'timer', 'stop', 'status', 'quit'])
     parser.add_argument('--minutes', type=int, default=25)
     parser.add_argument('--edge', choices=['top', 'bottom'])
     parser.add_argument('--version', action='version', version=VERSION)
@@ -469,6 +660,7 @@ def main():
     if not server.listen(SERVER):
         raise RuntimeError(server.errorString())
     island = Island(args.edge)
+    app.aboutToQuit.connect(island.console.process.kill)
 
     def accept():
         while server.hasPendingConnections():
@@ -500,6 +692,7 @@ def main():
         tray.setToolTip('Nexora')
         menu = QtWidgets.QMenu()
         menu.addAction('Genişlet / daralt', island.toggle)
+        menu.addAction('Konsol', island.open_console)
         menu.addAction('Üst kenar', lambda: island.set_edge('top'))
         menu.addAction('Alt kenar', lambda: island.set_edge('bottom'))
         menu.addSeparator()
