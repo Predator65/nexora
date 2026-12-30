@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Nexora
+Comment=Desktop activity capsule
+Comment[tr]=Masaüstü etkinlik adası
+Exec=nexora
+Icon=nexora
+Terminal=false
+Type=Application
+Categories=Utility;
+StartupNotify=false
