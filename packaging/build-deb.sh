@@ -12,6 +12,10 @@ chmod 755 "$root/usr/bin/nexora"
 install -m 644 packaging/nexora.desktop "$root/usr/share/applications/nexora.desktop"
 install -m 644 assets/nexora.png "$root/usr/share/icons/hicolor/128x128/apps/nexora.png"
 install -m 644 README.md "$root/usr/share/doc/nexora/README.md"
+extension=nexora@predator65.github.io
+extension_path="$root/usr/share/gnome-shell/extensions/$extension"
+install -d "$extension_path"
+install -m 644 "extensions/$extension/metadata.json" "extensions/$extension/extension.js" "extensions/$extension/stylesheet.css" "$extension_path/"
 cat > "$root/DEBIAN/control" <<CONTROL
 Package: nexora
 Version: $version

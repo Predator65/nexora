@@ -16,13 +16,14 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 - Birden fazla etkinliğin aynı anda gösterilmesi.
 - 5–60 dakika odak ön ayarları, ilerleme çubuğu ve süre sonu bildirimi.
 - Pil seviyesi, sistem tepsisi, kalıcı konum ve azaltılmış hareket ayarı.
+- GNOME 43–44 paneli ve Dash to Panel üzerinde yerel görev çubuğu düğmesi, bulanık cam menü ve isteğe bağlı cam panel teması.
 - Terminalden kontrol ve tek çalışan örnek.
 - Olay odaklı medya güncellemeleri, sürekli çizim döngüsü yok.
 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.2.0_all.deb
+sudo apt install ./nexora_0.3.0_all.deb
 nexora
 ```
 
@@ -33,10 +34,21 @@ sudo apt install python3-pyqt6 libnotify-bin
 python3 nexora.py
 ```
 
+## Görev çubuğu entegrasyonu
+
+GNOME 43 veya 44 üzerinde `.deb` paketini kurduktan sonra oturumu kapatıp tekrar aç. Ardından eklentiyi etkinleştir:
+
+```sh
+gnome-extensions enable nexora@predator65.github.io
+```
+
+Panelin sağındaki Nexora düğmesinden adayı, konsolu ve odak zamanlayıcısını yönetebilirsin. Cam görev çubuğu anahtarı, Dash to Panel kullanıyorsan onun renk, gradyan ve saydamlık seçeneklerine de uygulanır. Kapatıldığında önceki değerler geri yüklenir. GNOME'un hareket azaltma tercihi menü animasyonunu da etkiler. Qt adası yarı saydam çizilir, GNOME panel menüsü yerel compositor bulanıklığı kullanır.
+
 ## Terminal komutları
 
 ```sh
 nexora show --edge top
+nexora open
 nexora toggle
 nexora console
 nexora timer --minutes 25

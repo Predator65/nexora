@@ -1,0 +1,268 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+'use strict';
+
+const { Clutter, Gio, GLib, GObject, Shell, St } = imports.gi;
+const Main = imports.ui.main;
+const PanelMenu = imports.ui.panelMenu;
+const PopupMenu = imports.ui.popupMenu;
+const ExtensionUtils = imports.misc.extensionUtils;
+const Me = ExtensionUtils.getCurrentExtension();
+
+function launcher() {
+    // A local development installation may supply its own dedicated launcher.
+    const config = Gio.File.new_for_path(GLib.build_filenamev([Me.path, 'launcher.json']));
+    try {
+        const [ok, bytes] = config.load_contents(null);
+        if (ok) {
+            const value = JSON.parse(imports.byteArray.toString(bytes));
+            if (Array.isArray(value.argv) && value.argv.every(item => typeof item === 'string'))
+                return value.argv;
+        }
+    } catch (_) {
+        // The Debian package uses the standard system executable.
+    }
+    return ['/usr/bin/nexora'];
+}
+
+const NexoraButton = GObject.registerClass(
+class NexoraButton extends PanelMenu.Button {
+    _init() {
+        super._init(0.5, 'Nexora');
+        this._disposed = false;
+        this._launcher = launcher();
+        this._statusRequest = null;
+        this._blur = null;
+        this._panelGlass = false;
+        this._panelSettings = null;
+        this._previousPanelValues = new Map();
+        this._extensionStateId = Main.extensionManager.connect('extension-state-changed', (_, extension) => {
+            if (extension.uuid === 'dash-to-panel@jderose9.github.com' && this._panelGlass) {
+                if (extension.state === ExtensionUtils.ExtensionState.ENABLED) {
+                    Main.panel.add_style_class_name('nexora-glass-panel');
+                    this._applyDashPanelGlass(extension);
+                } else {
+                    this._restoreDashPanelGlass();
+                }
+            }
+        });
+        this._createPanelButton();
+        this._createMenu();
+        this._openId = this.menu.connect('open-state-changed', (_, opened) => {
+            if (opened) {
+                this._animateOpen();
+                this._refreshStatus();
+            } else {
+                this._removeBlur();
+            }
+        });
+    }
+
+    _createPanelButton() {
+        const badge = new St.BoxLayout({ style_class: 'nexora-panel-badge' });
+        const mark = new St.Label({ text: '◈', style_class: 'nexora-panel-mark', y_align: Clutter.ActorAlign.CENTER });
+        const label = new St.Label({ text: 'Nexora', y_align: Clutter.ActorAlign.CENTER });
+        badge.add_child(mark);
+        badge.add_child(label);
+        this.add_child(badge);
+    }
+
+    _createMenu() {
+        this.menu.actor.add_style_class_name('nexora-native-menu');
+        this.menu.box.add_style_class_name('nexora-menu-box');
+        const header = new PopupMenu.PopupBaseMenuItem({ reactive: false, can_focus: false });
+        const titleBox = new St.BoxLayout({ vertical: true, x_expand: true });
+        titleBox.add_child(new St.Label({ text: 'Nexora', style_class: 'nexora-menu-title' }));
+        this._status = new St.Label({ text: 'Bağlantı kontrol ediliyor…', style_class: 'nexora-status' });
+        titleBox.add_child(this._status);
+        header.add_child(titleBox);
+        this.menu.addMenuItem(header);
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._addAction('Dinamik adayı aç', 'media-playback-start-symbolic', ['open']);
+        this._addAction('Konsol', 'utilities-terminal-symbolic', ['console']);
+        this._addAction('25 dakika odaklan', 'alarm-symbolic', ['timer', '--minutes', '25']);
+        this._addAction('Odak zamanını durdur', 'media-playback-stop-symbolic', ['stop']);
+        this._glassToggle = new PopupMenu.PopupSwitchMenuItem('Cam görev çubuğu', true);
+        this._glassToggle.connect('toggled', (_, enabled) => this._setPanelGlass(enabled));
+        this.menu.addMenuItem(this._glassToggle);
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._addAction('Adayı kapat', 'window-close-symbolic', ['quit']);
+    }
+
+    _setPanelGlass(enabled) {
+        if (enabled === this._panelGlass)
+            return;
+        this._panelGlass = enabled;
+        if (!enabled) {
+            Main.panel.remove_style_class_name('nexora-glass-panel');
+            this._restoreDashPanelGlass();
+            return;
+        }
+        Main.panel.add_style_class_name('nexora-glass-panel');
+        const dashPanel = Main.extensionManager.lookup('dash-to-panel@jderose9.github.com');
+        if (dashPanel?.state === ExtensionUtils.ExtensionState.ENABLED)
+            this._applyDashPanelGlass(dashPanel);
+    }
+
+    _restoreDashPanelGlass() {
+        if (this._panelSettings) {
+            this._panelSettings.delay();
+            for (const [key, values] of this._previousPanelValues) {
+                // Keep changes the user made while the theme was active.
+                if (!this._panelSettings.get_value(key).equal(values.applied))
+                    continue;
+                if (values.original === null)
+                    this._panelSettings.reset(key);
+                else
+                    this._panelSettings.set_value(key, values.original);
+            }
+            this._panelSettings.apply();
+        }
+        this._previousPanelValues.clear();
+        this._panelSettings = null;
+    }
+
+    _applyDashPanelGlass(dashPanel) {
+        if (this._panelSettings)
+            return;
+        try {
+            const source = Gio.SettingsSchemaSource.new_from_directory(
+                GLib.build_filenamev([dashPanel.path, 'schemas']), Gio.SettingsSchemaSource.get_default(), false);
+            const schema = source.lookup('org.gnome.shell.extensions.dash-to-panel', true);
+            if (!schema)
+                return;
+            this._panelSettings = new Gio.Settings({ settings_schema: schema });
+            const theme = {
+                'trans-use-custom-bg': ['b', true], 'trans-bg-color': ['s', '#18263c'],
+                'trans-use-custom-opacity': ['b', true], 'trans-panel-opacity': ['d', 0.56],
+                'trans-use-dynamic-opacity': ['b', true], 'trans-dynamic-anim-target': ['d', 0.81],
+                'trans-dynamic-anim-time': ['i', 280], 'trans-use-custom-gradient': ['b', true],
+                'trans-gradient-top-color': ['s', '#b3d2ff'], 'trans-gradient-top-opacity': ['d', 0.17],
+                'trans-gradient-bottom-color': ['s', '#0c182b'], 'trans-gradient-bottom-opacity': ['d', 0.23],
+            };
+            this._panelSettings.delay();
+            for (const [key, [type, value]] of Object.entries(theme)) {
+                if (!schema.has_key(key))
+                    continue;
+                const applied = new GLib.Variant(type, value);
+                this._previousPanelValues.set(key, { original: this._panelSettings.get_user_value(key), applied });
+                this._panelSettings.set_value(key, applied);
+            }
+            this._panelSettings.apply();
+        } catch (error) {
+            log(`Nexora: panel glass preference could not be applied: ${error.message}`);
+        }
+    }
+
+    _addAction(label, icon, args) {
+        const item = new PopupMenu.PopupImageMenuItem(label, icon);
+        item.actor.add_style_class_name('nexora-menu-action');
+        item.connect('activate', () => this._run(args));
+        this.menu.addMenuItem(item);
+    }
+
+    _run(args) {
+        try {
+            Gio.Subprocess.new([...this._launcher, ...args], Gio.SubprocessFlags.NONE);
+        } catch (error) {
+            Main.notify('Nexora', `Başlatılamadı: ${error.message}`);
+        }
+    }
+
+    _refreshStatus() {
+        if (this._statusRequest)
+            this._statusRequest.cancel();
+        const request = new Gio.Cancellable();
+        this._statusRequest = request;
+        this._status.set_text('Durum kontrol ediliyor…');
+        try {
+            const process = Gio.Subprocess.new([...this._launcher, 'status'],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+            process.communicate_utf8_async(null, request, (source, result) => {
+                if (this._disposed || request.is_cancelled())
+                    return;
+                try {
+                    const [, stdout] = source.communicate_utf8_finish(result);
+                    if (!source.get_successful()) {
+                        this._status.set_text('Ada kapalı');
+                        return;
+                    }
+                    const status = JSON.parse(stdout);
+                    let text = status.console && status.expanded ? 'Konsol açık' : 'Ada etkin';
+                    if (status.timer_seconds > 0) {
+                        const minutes = Math.floor(status.timer_seconds / 60);
+                        const seconds = String(status.timer_seconds % 60).padStart(2, '0');
+                        text += `  ·  ${minutes}:${seconds}`;
+                    }
+                    this._status.set_text(text);
+                } catch (_) {
+                    this._status.set_text('Ada kapalı');
+                }
+            });
+        } catch (_) {
+            this._status.set_text('Nexora kurulu değil');
+        }
+    }
+
+    _animateOpen() {
+        const box = this.menu.box;
+        box.remove_all_transitions();
+        if (!this._blur && Shell.BlurEffect && Shell.BlurMode) {
+            try {
+                this._blur = new Shell.BlurEffect({ mode: Shell.BlurMode.BACKGROUND, sigma: 12, brightness: 0.86 });
+                box.add_effect_with_name('nexora-glass', this._blur);
+            } catch (_) {
+                this._blur = null;
+            }
+        }
+        // GNOME's animation preference also applies to our brief content transition.
+        if (!St.Settings.get().enable_animations) {
+            box.opacity = 255;
+            box.set_scale(1, 1);
+            return;
+        }
+        box.set_pivot_point(0.5, 0.0);
+        box.opacity = 0;
+        box.set_scale(0.92, 0.94);
+        box.ease({ opacity: 255, scale_x: 1, scale_y: 1, duration: 240, mode: Clutter.AnimationMode.EASE_OUT_QUART });
+    }
+
+    _removeBlur() {
+        const box = this.menu.box;
+        box.remove_all_transitions();
+        box.opacity = 255;
+        box.set_scale(1, 1);
+        if (this._blur) {
+            box.remove_effect(this._blur);
+            this._blur = null;
+        }
+    }
+
+    destroy() {
+        this._disposed = true;
+        if (this._statusRequest)
+            this._statusRequest.cancel();
+        if (this._openId)
+            this.menu.disconnect(this._openId);
+        this._removeBlur();
+        Main.extensionManager.disconnect(this._extensionStateId);
+        this._setPanelGlass(false);
+        super.destroy();
+    }
+});
+
+let indicator;
+
+function init() {}
+
+function enable() {
+    indicator = new NexoraButton();
+    Main.panel.addToStatusArea('nexora', indicator, 0, 'right');
+    indicator._setPanelGlass(true);
+}
+
+function disable() {
+    if (indicator) {
+        indicator.destroy();
+        indicator = null;
+    }
+}

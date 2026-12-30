@@ -1,0 +1,8 @@
+{
+  "uuid": "nexora@predator65.github.io",
+  "name": "Nexora Panel",
+  "description": "Nexora activity capsule and glass control center for the GNOME panel",
+  "shell-version": ["43", "44"],
+  "url": "https://github.com/Predator65/nexora",
+  "version": 1
+}

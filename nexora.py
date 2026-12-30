@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.2.0'
+VERSION = '0.3.0'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -583,6 +583,12 @@ def command(island, request):
         island.set_edge(request['edge'])
     if action == 'toggle':
         island.toggle()
+    elif action == 'open':
+        island.show()
+        if not island.expanded:
+            island.toggle()
+        elif island.console_open:
+            island.close_console()
     elif action == 'console':
         island.open_console()
     elif action == 'timer':
@@ -627,7 +633,7 @@ def send_request(request):
 
 def main():
     parser = argparse.ArgumentParser(description='Nexora — Linux etkinlik adası')
-    parser.add_argument('command', nargs='?', default='show', choices=['show', 'toggle', 'console', 'timer', 'stop', 'status', 'quit'])
+    parser.add_argument('command', nargs='?', default='show', choices=['show', 'open', 'toggle', 'console', 'timer', 'stop', 'status', 'quit'])
     parser.add_argument('--minutes', type=int, default=25)
     parser.add_argument('--edge', choices=['top', 'bottom'])
     parser.add_argument('--version', action='version', version=VERSION)
