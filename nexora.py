@@ -20,7 +20,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.8.1'
+VERSION = '0.8.3'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -313,6 +313,38 @@ class OutsideClickWatcher(QtCore.QObject):
             self.display = None
 
 
+class ControlTile(QtWidgets.QPushButton):
+    """Small stateful glass tile with an event-driven color transition."""
+    def __init__(self, text):
+        super().__init__(text)
+        self.motion = True
+        self._amount = 0.0
+        self._transition = QtCore.QVariantAnimation(self)
+        self._transition.setDuration(220)
+        self._transition.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        self._transition.valueChanged.connect(self._paint_state)
+        self._paint_state(0.0)
+
+    def _paint_state(self, value):
+        self._amount = float(value)
+        mix = self._amount
+        red = round(26 + 28 * mix)
+        green = round(31 + 65 * mix)
+        blue = round(39 + 104 * mix)
+        self.setStyleSheet(f"""QPushButton {{ background-color: rgba({red},{green},{blue},235); border: 1px solid rgba(194,222,255,{35+round(105*mix)}); border-radius: 14px; padding: 12px; color: #f5f8ff; }} QPushButton:hover {{ border-color: rgba(220,239,255,150); }} QPushButton:pressed {{ border-color: #9fc5ff; }} QPushButton:disabled {{ color: #7e8ba0; }}""")
+
+    def set_active(self, active):
+        target = 1.0 if active else 0.0
+        if self._transition.state() == QtCore.QAbstractAnimation.State.Running:
+            self._transition.stop()
+        if not self.motion or abs(self._amount-target) < .001:
+            self._paint_state(target)
+            return
+        self._transition.setStartValue(self._amount)
+        self._transition.setEndValue(target)
+        self._transition.start()
+
+
 class QuickPanel(QtWidgets.QWidget):
     """Event-driven controls for the actual Linux desktop session."""
     def __init__(self, parent=None):
@@ -364,15 +396,15 @@ class QuickPanel(QtWidgets.QWidget):
         self.brightness_card = brightness
         brightness.setVisible(False)
         tiles = QtWidgets.QGridLayout()
-        self.wifi = QtWidgets.QPushButton('Wi-Fi')
+        self.wifi = ControlTile('Wi-Fi')
         self.wifi.clicked.connect(lambda: self.run('nmcli', ['radio', 'wifi', 'off' if self.wifi_enabled else 'on'], self.refresh_wifi))
         self.wifi.setEnabled(False)
-        self.theme = QtWidgets.QPushButton('Görünüm')
+        self.theme = ControlTile('Görünüm')
         self.theme.clicked.connect(lambda: self.run('gsettings', ['set', 'org.gnome.desktop.interface', 'color-scheme', 'default' if self.dark else 'prefer-dark'], self.refresh_theme))
         self.theme.setEnabled(False)
         tiles.addWidget(self.wifi, 0, 0)
         tiles.addWidget(self.theme, 0, 1)
-        self.bluetooth = QtWidgets.QPushButton('Bluetooth · —')
+        self.bluetooth = ControlTile('Bluetooth · —')
         self.bluetooth.setEnabled(False)
         self.bluetooth.clicked.connect(self.toggle_bluetooth)
         tiles.addWidget(self.bluetooth, 1, 0)
@@ -380,7 +412,7 @@ class QuickPanel(QtWidgets.QWidget):
         display.setEnabled(bool(shutil.which('gnome-control-center')))
         display.clicked.connect(lambda: QtCore.QProcess.startDetached('gnome-control-center', ['display']))
         tiles.addWidget(display, 1, 1)
-        self.quiet_button = QtWidgets.QPushButton('Bildirimler')
+        self.quiet_button = ControlTile('Bildirimler')
         self.quiet_button.clicked.connect(lambda: self.run('gsettings', ['set', 'org.gnome.desktop.notifications', 'show-banners', 'true' if self.quiet else 'false'], self.refresh_quiet))
         self.quiet_button.setEnabled(False)
         tiles.addWidget(self.quiet_button, 2, 0, 1, 2)
@@ -439,6 +471,7 @@ class QuickPanel(QtWidgets.QWidget):
             self.quiet = output == "false"
             self.quiet_button.setText("Rahatsız etmeyin · açık" if self.quiet else "Bildirimler · açık")
             self.quiet_button.setEnabled(True)
+            self.quiet_button.set_active(self.quiet)
         self.run("gsettings", ["get", "org.gnome.desktop.notifications", "show-banners"], update)
 
     def refresh_volume(self, *_):
@@ -471,6 +504,7 @@ class QuickPanel(QtWidgets.QWidget):
             self.wifi_enabled = output == 'enabled'
             self.wifi.setText('Wi-Fi açık' if self.wifi_enabled else 'Wi-Fi kapalı')
             self.wifi.setEnabled(True)
+            self.wifi.set_active(self.wifi_enabled)
         self.run('nmcli', ['radio', 'wifi'], update)
 
     def refresh_theme(self, *_):
@@ -478,6 +512,7 @@ class QuickPanel(QtWidgets.QWidget):
             self.dark = 'prefer-dark' in output
             self.theme.setText('Koyu görünüm' if self.dark else 'Açık görünüm')
             self.theme.setEnabled(True)
+            self.theme.set_active(self.dark)
         self.run('gsettings', ['get', 'org.gnome.desktop.interface', 'color-scheme'], update)
 
     def refresh_bluetooth(self, *_):
@@ -783,7 +818,7 @@ class Island(QtWidgets.QWidget):
         self.media = Media(self)
         self.media.changed.connect(self.update_media)
         self.animation = QtCore.QPropertyAnimation(self, b'geometry', self)
-        self.animation.setDuration(360)
+        self.animation.setDuration(410)
         self.animation.setEasingCurve(QtCore.QEasingCurve.Type.OutQuart)
         self.setStyleSheet('''
             QWidget { color: #f2f4f8; font-family: "Inter", "DejaVu Sans", sans-serif; font-size: 12px; }
@@ -796,20 +831,20 @@ class Island(QtWidgets.QWidget):
             QPushButton:pressed { background: #425167; }
             QPushButton:disabled { color: #626b7a; background: #1b2029; border-color: #252c36; }
             QPushButton#header { background: transparent; border: 0; padding: 0 12px; font-size: 12px; }
-            QPushButton#header:hover { background: #222a35; }
+            QPushButton#header:hover, QPushButton#header:pressed, QPushButton#header:focus { background: transparent; border: 0; outline: 0; }
             QPushButton#primary { background: #b8d7ff; color: #142031; border: 0; }
             QPushButton#primary:hover { background: #d0e5ff; }
-            QFrame#card { background: rgba(207, 223, 255, 22); border: 1px solid rgba(232, 240, 255, 48); border-radius: 17px; }
+            QFrame#card { background: rgba(126, 153, 193, 14); border: 1px solid rgba(232, 240, 255, 29); border-radius: 20px; }
             QPlainTextEdit#consoleOutput, QLineEdit#consoleInput { background: rgba(4, 11, 23, 128); border: 1px solid rgba(210, 230, 255, 48); border-radius: 11px; padding: 9px; font-family: "DejaVu Sans Mono"; font-size: 11px; color: #dcecff; selection-background-color: #426490; }
             QProgressBar { border: 0; border-radius: 3px; background: #343e4e; }
             QProgressBar::chunk { border-radius: 3px; background: #b8d7ff; }
         ''')
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(20, 2, 20, 8)
+        root.setContentsMargins(19, 2, 19, 7)
         root.setSpacing(5)
         root.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetNoConstraint)
         self.header = QtWidgets.QPushButton(objectName='header', cursor=QtCore.Qt.CursorShape.PointingHandCursor)
-        self.header.setFixedHeight(31)
+        self.header.setFixedHeight(30)
         self.header.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         self.header.clicked.connect(self.toggle)
         root.addWidget(self.header)
@@ -928,7 +963,7 @@ class Island(QtWidgets.QWidget):
         self.content_effect.setOpacity(1)
         self.content_effect.setEnabled(False)
         self.fade = QtCore.QPropertyAnimation(self.content_effect, b'opacity', self)
-        self.fade.setDuration(260)
+        self.fade.setDuration(280)
         self.fade.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
         self.fade.finished.connect(self.finish_transition)
         self.animation.finished.connect(self.finish_transition)
@@ -965,8 +1000,8 @@ class Island(QtWidgets.QWidget):
 
     def target_rect(self, expanded):
         area = QtWidgets.QApplication.primaryScreen().availableGeometry()
-        width = min(area.width(), (590 if self.console_open else 510 if self.stack.currentIndex() in (3, 4) else 475 if self.stack.currentIndex() == 2 else 465) if expanded else 230)
-        height = min(area.height(), (365 if self.console_open else 395 if self.stack.currentIndex() in (3, 4) else 420 if self.stack.currentIndex() == 2 else 221) if expanded else 37)
+        width = min(area.width(), (590 if self.console_open else 510 if self.stack.currentIndex() in (3, 4) else 475 if self.stack.currentIndex() == 2 else 465) if expanded else 208)
+        height = min(area.height(), (365 if self.console_open else 395 if self.stack.currentIndex() in (3, 4) else 420 if self.stack.currentIndex() == 2 else 221) if expanded else 40)
         x = area.x() + (area.width() - width) // 2
         y = area.y() if self.edge == 'top' else area.bottom() - height + 1
         return QtCore.QRect(x, y, width, height)
@@ -984,37 +1019,34 @@ class Island(QtWidgets.QWidget):
     def paintEvent(self, event):
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        width, height = self.width(), self.height()
+        width, height = float(self.width()), float(self.height())
         if self.edge == 'bottom':
             painter.translate(0, height)
             painter.scale(1, -1)
-        shoulder, radius = 15, min(28, height / 2)
+        rect = QtCore.QRectF(0, 0, width, height)
+        shoulder = min(16.0, width / 8.0)
+        radius = min(27.0, (height - 2) / 2.0)
         outline = QtGui.QPainterPath()
         outline.moveTo(0, 0)
         outline.lineTo(width, 0)
-        outline.cubicTo(width - 12, 0, width - shoulder, 8, width - shoulder, radius)
+        outline.cubicTo(width - 10, 0, width - shoulder, 8, width - shoulder, radius)
         outline.lineTo(width - shoulder, height - radius)
         outline.quadTo(width - shoulder, height - 1, width - shoulder - radius, height - 1)
         outline.lineTo(shoulder + radius, height - 1)
         outline.quadTo(shoulder, height - 1, shoulder, height - radius)
         outline.lineTo(shoulder, radius)
-        outline.cubicTo(shoulder, 8, 12, 0, 0, 0)
+        outline.cubicTo(shoulder, 8, 10, 0, 0, 0)
         outline.closeSubpath()
-        glass = QtGui.QLinearGradient(0, 0, width * .75, height)
-        glass.setColorAt(0, QtGui.QColor(144, 175, 221, 85))
-        glass.setColorAt(.35, QtGui.QColor(55, 76, 111, 103))
-        glass.setColorAt(1, QtGui.QColor(23, 34, 64, 120))
-        painter.fillPath(outline, glass)
-        sheen = QtGui.QLinearGradient(0, 0, width * .62, height)
-        sheen.setColorAt(0, QtGui.QColor(255, 255, 255, 68))
-        sheen.setColorAt(.45, QtGui.QColor(240, 250, 255, 0))
-        sheen.setColorAt(1, QtGui.QColor(255, 255, 255, 18))
-        painter.fillPath(outline, sheen)
-        light = QtGui.QLinearGradient(0, 0, width, height)
-        light.setColorAt(0, QtGui.QColor(231, 243, 255, 170))
-        light.setColorAt(.45, QtGui.QColor(183, 207, 245, 55))
-        light.setColorAt(1, QtGui.QColor(233, 240, 255, 106))
-        painter.setPen(QtGui.QPen(QtGui.QBrush(light), 1.2))
+        body = QtGui.QLinearGradient(rect.topLeft(), rect.bottomRight())
+        body.setColorAt(0.0, QtGui.QColor(30, 34, 43, 252))
+        body.setColorAt(.5, QtGui.QColor(8, 10, 15, 250))
+        body.setColorAt(1.0, QtGui.QColor(16, 21, 31, 250))
+        painter.fillPath(outline, body)
+        rim = QtGui.QLinearGradient(rect.topLeft(), rect.bottomRight())
+        rim.setColorAt(0, QtGui.QColor(210, 229, 251, 108))
+        rim.setColorAt(.45, QtGui.QColor(151, 171, 198, 28))
+        rim.setColorAt(1, QtGui.QColor(182, 205, 239, 72))
+        painter.setPen(QtGui.QPen(QtGui.QBrush(rim), 1.1))
         painter.drawPath(outline)
 
     def finish_transition(self):
@@ -1091,6 +1123,8 @@ class Island(QtWidgets.QWidget):
         self.console_open = False
         self.expanded = True
         self.stack.setCurrentIndex(2)
+        for tile in (self.quick.wifi, self.quick.theme, self.quick.bluetooth, self.quick.quiet_button):
+            tile.motion = not self.reduced_motion
         self.quick.refresh()
         self.transition()
         self.show()
@@ -1164,7 +1198,7 @@ class Island(QtWidgets.QWidget):
         if self.power is not None:
             parts.append(f'%{self.power}')
         content = '  ·  '.join(parts)
-        width = max(160, self.target_rect(self.expanded).width() - 52)
+        width = max(80, self.target_rect(self.expanded).width() - 38)
         content = self.header.fontMetrics().elidedText(content, QtCore.Qt.TextElideMode.ElideRight, width)
         self.header.setText(content)
         self.header.setAccessibleName('Dinamik adayı daralt' if self.expanded else 'Dinamik adayı genişlet')

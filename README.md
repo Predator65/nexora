@@ -2,6 +2,8 @@
 
 **Linux masaüstü için dinamik etkinlik adası.**
 
+![Kompakt dinamik çentik](docs/notch.png)
+
 ![Nexora arayüzü](docs/preview.png)
 
 ![Yüzen uygulama çubuğu](docs/dock.png)
@@ -17,6 +19,8 @@
 Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya alt kenarında bulunan tek bir kompakt kapsülde birleştirir.
 
 ## Özellikler
+
+- Koyu, ekran kenarına birleşen dinamik çentik; açılma ve kapanmada şekil geçişleri, hızlı kontrol kartlarında etkin durum animasyonları.
 
 - Akıllı otomatik gizleme: etkin pencere dock alanıyla çakıştığında dock gizlenir, ekranın alt kenarına imleç getirildiğinde tekrar görünür. Tam ekran uygulamalarda görünmez.
 
@@ -49,7 +53,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.8.1_all.deb
+sudo apt install ./nexora_0.8.3_all.deb
 nexora
 ```
 

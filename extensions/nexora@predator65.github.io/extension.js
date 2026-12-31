@@ -456,6 +456,7 @@ class NexoraDock {
         this._hideTimer = 0;
         this._revealedForWindow = false;
         this._overview = false;
+        this._visibilityTarget = true;
         this._menuManager = Main.panel.menuManager;
         this._appearance = this._loadAppearance();
         this._status = new NexoraStatus(run, restorePanel);
@@ -607,10 +608,10 @@ class NexoraDock {
                 this._closeAppMenu();
                 this._status.menu.close(0);
             }
-            // Hide immediately so the focused application's controls receive clicks.
-            this.actor.remove_all_transitions();
-            this.actor.hide();
-        } else if (!this.actor.visible) {
+            // Input is disabled before the visual departure starts.
+            if (this._visibilityTarget)
+                this._animateOut();
+        } else if (!this._visibilityTarget || !this.actor.visible) {
             this._animateIn();
         }
         this._revealEdge.visible = !suppressed && overlap;
@@ -938,6 +939,7 @@ class NexoraDock {
         }
         this._row.add_child(new St.Widget({ style_class: 'nexora-dock-separator', y_expand: true }));
         this._row.add_child(this._status.actor);
+        this._setDockInput(this._visibilityTarget);
         this._position();
     }
 
@@ -962,7 +964,23 @@ class NexoraDock {
         }
     }
 
+    _setDockInput(enabled) {
+        this.actor.reactive = enabled;
+        this._row.reactive = enabled;
+        for (const tile of this._tiles)
+            tile.button.reactive = enabled;
+        this._status.actor.reactive = enabled;
+        const manager = Main.layoutManager;
+        const index = manager._findActor(this.actor);
+        if (index >= 0) {
+            manager._trackedActors[index].affectsInputRegion = enabled;
+            manager._queueUpdateRegions();
+        }
+    }
+
     _animateIn() {
+        this._visibilityTarget = true;
+        this._setDockInput(true);
         this.actor.remove_all_transitions();
         this.actor.show();
         if (!this._animationsEnabled()) {
@@ -972,21 +990,23 @@ class NexoraDock {
             return;
         }
         this.actor.opacity = 0;
-        this.actor.translation_y = 24;
-        this.actor.set_scale(0.88, 0.92);
+        this.actor.translation_y = 37;
+        this.actor.set_scale(0.90, 0.87);
         this.actor.ease({ opacity: 255, translation_y: 0, scale_x: 1, scale_y: 1,
-            duration: 340, mode: Clutter.AnimationMode.EASE_OUT_CUBIC });
+            duration: 370, mode: Clutter.AnimationMode.EASE_OUT_QUART });
     }
 
     _animateOut() {
+        this._visibilityTarget = false;
+        this._setDockInput(false);
         this.actor.remove_all_transitions();
         if (!this._animationsEnabled()) {
             this.actor.hide();
             return;
         }
-        this.actor.ease({ opacity: 0, translation_y: 22, scale_x: 0.91, scale_y: 0.94,
-            duration: 230, mode: Clutter.AnimationMode.EASE_IN_CUBIC,
-            onComplete: () => this.actor.hide() });
+        this.actor.ease({ opacity: 0, translation_y: 44, scale_x: 0.94, scale_y: 0.81,
+            duration: 210, mode: Clutter.AnimationMode.EASE_IN_QUAD,
+            onComplete: () => { if (!this._visibilityTarget) this.actor.hide(); } });
     }
 
     destroy() {
