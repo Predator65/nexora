@@ -59,7 +59,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.9.1_all.deb
+sudo apt install ./nexora_0.9.2_all.deb
 nexora
 ```
 

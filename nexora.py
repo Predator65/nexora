@@ -20,7 +20,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.9.1'
+VERSION = '0.9.2'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -1020,7 +1020,7 @@ class Island(QtWidgets.QWidget):
         self.power_label = QtWidgets.QLabel(objectName='secondary')
         footer.addWidget(self.power_label, 1)
         settings = QtWidgets.QPushButton('Ayarlar', toolTip='Nexora ayarları')
-        settings.clicked.connect(lambda: self.menu(settings.rect().bottomLeft(), settings))
+        settings.clicked.connect(self.open_settings_panel)
         console_button = QtWidgets.QPushButton("⌘  Konsol")
         console_button.clicked.connect(self.open_console)
         footer.addWidget(console_button)
@@ -1058,28 +1058,51 @@ class Island(QtWidgets.QWidget):
         self.stack.addWidget(self.search_panel)
         calendar_page = QtWidgets.QWidget()
         calendar_layout = QtWidgets.QVBoxLayout(calendar_page)
+        calendar_layout.setContentsMargins(12, 4, 12, 6)
+        calendar_layout.setSpacing(10)
         self.calendar = QtWidgets.QCalendarWidget(gridVisible=False)
         self.calendar.setLocale(QtCore.QLocale(QtCore.QLocale.Language.Turkish))
         self.calendar.setVerticalHeaderFormat(QtWidgets.QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
         self.calendar.setStyleSheet('''
-            QCalendarWidget QWidget#qt_calendar_navigationbar { background: rgba(174,205,255,30); border-radius: 12px; }
+            QCalendarWidget QWidget#qt_calendar_navigationbar { background: #202735; border-radius: 14px; }
             QCalendarWidget QToolButton { color: #eaf2ff; background: transparent; padding: 5px; font-weight: 600; }
-            QCalendarWidget QAbstractItemView { background: transparent; color: #eff4ff; selection-background-color: #547eaf; border: 0; outline: 0; }
-            QCalendarWidget QAbstractItemView:enabled { alternate-background-color: rgba(210,225,255,12); }
+            QCalendarWidget QAbstractItemView { background: transparent; color: #eff4ff; selection-background-color: #346fd3; selection-color: white; border: 0; outline: 0; }
+            QCalendarWidget QAbstractItemView:enabled { alternate-background-color: rgba(210,225,255,10); }
             QCalendarWidget QMenu { background: #263650; }
             QCalendarWidget QSpinBox { background: transparent; color: white; }
         ''')
         self.calendar_summary = QtWidgets.QLabel(objectName='title')
+        self.calendar_summary.setStyleSheet('font-size: 20px; font-weight: 700; color: #f7f9ff; padding: 6px 2px;')
         self.calendar.selectionChanged.connect(lambda: self.calendar_summary.setText(
             self.calendar.locale().toString(self.calendar.selectedDate(), 'dddd, d MMMM yyyy')))
         calendar_layout.addWidget(self.calendar_summary)
         calendar_layout.addWidget(self.calendar)
         back_calendar = QtWidgets.QPushButton('‹  Etkinliklere dön')
         back_calendar.clicked.connect(self.close_console)
-        calendar_layout.addWidget(back_calendar)
+        calendar_actions = QtWidgets.QHBoxLayout()
+        today = QtWidgets.QPushButton('Bugün')
+        today.clicked.connect(lambda: self.calendar.setSelectedDate(QtCore.QDate.currentDate()))
+        calendar_actions.addWidget(back_calendar, 1)
+        calendar_actions.addWidget(today)
+        calendar_layout.addLayout(calendar_actions)
         self.stack.addWidget(calendar_page)
         self.network_page = NetworkPage(self.quick, self.open_quick)
         self.stack.addWidget(self.network_page)
+        settings_page = QtWidgets.QWidget()
+        preferences = QtWidgets.QVBoxLayout(settings_page)
+        preferences.setContentsMargins(12, 5, 12, 7)
+        heading = QtWidgets.QLabel('Ada ayarları', objectName='title')
+        heading.setStyleSheet('font-size: 21px; font-weight: 700;')
+        preferences.addWidget(heading)
+        for title, callback in [('↑  Üst kenar', lambda: self.set_edge('top')), ('↓  Alt kenar', lambda: self.set_edge('bottom')), ('◈  Görünüm ve cam efektleri', launch_settings), ('◌  Hareket azaltma', self.toggle_motion)]:
+            tile = QtWidgets.QPushButton(title)
+            tile.setStyleSheet('text-align:left; padding: 13px; border-radius: 15px; background: #202734;')
+            tile.clicked.connect(callback)
+            preferences.addWidget(tile)
+        back_settings = QtWidgets.QPushButton('‹  Etkinliklere dön')
+        back_settings.clicked.connect(self.close_console)
+        preferences.addWidget(back_settings)
+        self.stack.addWidget(settings_page)
         root.addWidget(self.stack)
         self.stack.hide()
         self.content_effect = QtWidgets.QGraphicsOpacityEffect(self.stack)
@@ -1126,8 +1149,8 @@ class Island(QtWidgets.QWidget):
 
     def target_rect(self, expanded):
         area = QtWidgets.QApplication.primaryScreen().availableGeometry()
-        width = min(area.width(), (590 if self.console_open else 510 if self.stack.currentIndex() in (3, 4) else 475 if self.stack.currentIndex() in (2, 5) else 480) if expanded else 226)
-        height = min(area.height(), (365 if self.console_open else 395 if self.stack.currentIndex() in (3, 4) else 420 if self.stack.currentIndex() in (2, 5) else 250) if expanded else 40)
+        width = min(area.width(), (590 if self.console_open else 510 if self.stack.currentIndex() in (3, 4, 6) else 475 if self.stack.currentIndex() in (2, 5) else 480) if expanded else 226)
+        height = min(area.height(), (365 if self.console_open else 395 if self.stack.currentIndex() in (3, 4, 6) else 420 if self.stack.currentIndex() in (2, 5) else 250) if expanded else 40)
         x = area.x() + (area.width() - width) // 2
         y = area.y() if self.edge == 'top' else area.bottom() - height + 1
         return QtCore.QRect(x, y, width, height)
@@ -1257,6 +1280,13 @@ class Island(QtWidgets.QWidget):
         self.transition()
         self.show()
 
+    def open_settings_panel(self):
+        self.console_open = False
+        self.expanded = True
+        self.stack.setCurrentIndex(6)
+        self.transition()
+        self.show()
+
     def open_network(self):
         self.console_open = False
         self.expanded = True
@@ -1339,12 +1369,16 @@ class Island(QtWidgets.QWidget):
     def update_header(self):
         parts = []
         if self.expanded and self.stack.currentIndex() == 5:
-            parts.append('Bağlantılar')
+            parts.append('⌁  Bağlantılar')
+        elif self.expanded and self.stack.currentIndex() == 4:
+            parts.append('▦  Takvim')
+        elif self.expanded and self.stack.currentIndex() == 6:
+            parts.append('⚙  Ayarlar')
         elif self.console_open and self.expanded:
-            parts.append('KONSOL')
+            parts.append('›_  Konsol')
         if self.deadline:
             seconds = self.seconds_remaining()
-            parts.append(f'{seconds // 60:02d}:{seconds % 60:02d}')
+            parts.append(f'◷ {seconds // 60:02d}:{seconds % 60:02d}')
         elif self.completed:
             parts.append('Süre doldu')
         if self.media.playing and self.media.title:

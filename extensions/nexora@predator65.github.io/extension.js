@@ -511,12 +511,17 @@ class NexoraDock {
             }
             return Clutter.EVENT_PROPAGATE;
         });
+        this.actor.connect('captured-event', (_, event) => {
+            if (event.type() === Clutter.EventType.SCROLL)
+                return Clutter.EVENT_STOP;
+            return Clutter.EVENT_PROPAGATE;
+        });
         this.actor.set_pivot_point(0.5, 1);
         this._tooltip = new St.Label({ style_class: 'nexora-dock-tooltip', reactive: false });
         Main.uiGroup.add_child(this._tooltip);
         this._tooltip.hide();
         this._watchAppearance();
-        Main.layoutManager.addChrome(this.actor, { affectsStruts: false, trackFullscreen: false });
+        Main.layoutManager.addTopChrome(this.actor, { affectsStruts: false, trackFullscreen: false });
         this._revealEdge = new St.Widget({ reactive: true, track_hover: true, visible: false });
         Main.layoutManager.addChrome(this._revealEdge, { affectsStruts: false, trackFullscreen: false });
         this._connect(this._revealEdge, 'notify::hover', () => {
@@ -1016,6 +1021,7 @@ class NexoraDock {
     _setDockInput(enabled) {
         this.actor.reactive = enabled;
         this._row.reactive = enabled;
+        this._glass.reactive = enabled;
         for (const tile of this._tiles)
             tile.button.reactive = enabled;
         this._status.setInputEnabled(enabled);

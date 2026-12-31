@@ -115,13 +115,13 @@ class SettingsWindow(QtWidgets.QWidget):
         self.path = appearance_path()
         self.values = read_appearance(self.path)
         self.setWindowTitle('Nexora · Görünüm')
-        self.resize(630, 570)
+        self.resize(650, 590)
         self.setMinimumWidth(490)
         self.setStyleSheet('''
-            QWidget { background: #141923; color: #eaf0ff; font-family: "Inter", "DejaVu Sans", sans-serif; font-size: 13px; }
-            QLabel#title { font-size: 27px; font-weight: 700; }
+            QWidget { background: #10141d; color: #eaf0ff; font-family: "Inter", "DejaVu Sans", sans-serif; font-size: 13px; }
+            QLabel#title { font-size: 29px; font-weight: 700; }
             QLabel#subtle { color: #9faeca; font-size: 12px; }
-            QFrame#card { background: #1d2533; border: 1px solid #303b4f; border-radius: 16px; }
+            QFrame#card { background: #1b2230; border: 1px solid #303b4f; border-radius: 20px; }
             QFrame#card QLabel, QFrame#card QCheckBox { background: transparent; }
             QPushButton { background: #263246; color: #edf3ff; border: 1px solid #384960; border-radius: 10px; padding: 10px 13px; font-weight: 600; }
             QPushButton:hover { background: #384c67; }
@@ -135,7 +135,7 @@ class SettingsWindow(QtWidgets.QWidget):
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(24, 24, 24, 22)
         root.setSpacing(15)
-        root.addWidget(QtWidgets.QLabel('Görünüm', objectName='title'))
+        root.addWidget(QtWidgets.QLabel('◈  Görünüm', objectName='title'))
         root.addWidget(QtWidgets.QLabel('Dock ve cam efektlerini kişiselleştir.', objectName='subtle'))
         self.preview = DockPreview()
         root.addWidget(self.preview)
