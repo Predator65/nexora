@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.5.0'
+VERSION = '0.5.1'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -434,7 +434,7 @@ class Island(QtWidgets.QWidget):
         self.media = Media(self)
         self.media.changed.connect(self.update_media)
         self.animation = QtCore.QPropertyAnimation(self, b'geometry', self)
-        self.animation.setDuration(320)
+        self.animation.setDuration(360)
         self.animation.setEasingCurve(QtCore.QEasingCurve.Type.OutQuart)
         self.setStyleSheet('''
             QWidget { color: #f2f4f8; font-family: "Inter", "DejaVu Sans", sans-serif; font-size: 12px; }
@@ -555,7 +555,7 @@ class Island(QtWidgets.QWidget):
         self.content_effect.setOpacity(1)
         self.content_effect.setEnabled(False)
         self.fade = QtCore.QPropertyAnimation(self.content_effect, b'opacity', self)
-        self.fade.setDuration(220)
+        self.fade.setDuration(260)
         self.fade.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
         self.fade.finished.connect(self.finish_transition)
         self.animation.finished.connect(self.finish_transition)
@@ -628,9 +628,9 @@ class Island(QtWidgets.QWidget):
         outline.cubicTo(shoulder, 8, 12, 0, 0, 0)
         outline.closeSubpath()
         glass = QtGui.QLinearGradient(0, 0, width * .75, height)
-        glass.setColorAt(0, QtGui.QColor(121, 150, 195, 112))
-        glass.setColorAt(.35, QtGui.QColor(45, 57, 91, 145))
-        glass.setColorAt(1, QtGui.QColor(23, 34, 64, 164))
+        glass.setColorAt(0, QtGui.QColor(144, 175, 221, 85))
+        glass.setColorAt(.35, QtGui.QColor(55, 76, 111, 103))
+        glass.setColorAt(1, QtGui.QColor(23, 34, 64, 120))
         painter.fillPath(outline, glass)
         sheen = QtGui.QLinearGradient(0, 0, width * .62, height)
         sheen.setColorAt(0, QtGui.QColor(255, 255, 255, 68))
@@ -668,7 +668,16 @@ class Island(QtWidgets.QWidget):
         self.fade.setStartValue(0.0 if self.expanded else 1.0)
         self.fade.setEndValue(1.0 if self.expanded else 0.0)
         self.animation.setStartValue(self.geometry())
-        self.animation.setEndValue(self.target_rect(self.expanded))
+        target = self.target_rect(self.expanded)
+        self.animation.setKeyValues([])
+        self.animation.setStartValue(self.geometry())
+        self.animation.setEndValue(target)
+        if self.expanded:
+            # Short, controlled settle rather than a large geometry overshoot.
+            overshoot = QtCore.QRect(target).adjusted(-4, 0, 4, 3)
+            if self.edge == 'bottom':
+                overshoot = QtCore.QRect(target).adjusted(-4, -3, 4, 0)
+            self.animation.setKeyValueAt(0.88, overshoot)
         self.animation.start()
         self.fade.start()
 

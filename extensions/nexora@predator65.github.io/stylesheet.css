@@ -29,16 +29,17 @@
     transition-duration: 280ms;
 }
 .nexora-floating-dock {
-    background-color: rgba(123, 156, 209, 0.20);
+    background-color: rgba(123, 156, 209, 0.08);
     background-gradient-direction: vertical;
-    background-gradient-start: rgba(216, 233, 255, 0.30);
-    background-gradient-end: rgba(69, 93, 145, 0.24);
+    background-gradient-start: rgba(229, 244, 255, 0.19);
+    background-gradient-end: rgba(64, 90, 145, 0.11);
     border: 1px solid rgba(239, 247, 255, 0.59);
     border-radius: 23px;
-    padding: 7px 10px 5px;
-    spacing: 5px;
+    border-top: 1px solid rgba(255, 255, 255, 0.80);
+    border-bottom: 1px solid rgba(231, 241, 255, 0.25);
     box-shadow: 0 7px 24px rgba(0, 0, 0, 0.21);
 }
+.nexora-dock-row { padding: 8px 11px 6px; spacing: 6px; }
 .nexora-dock-button { border-radius: 12px; padding: 4px 4px 1px; }
 .nexora-dock-button:hover, .nexora-dock-button:focus { background-color: rgba(240, 249, 255, 0.13); }
 .nexora-dock-tile { spacing: 4px; min-width: 45px; }

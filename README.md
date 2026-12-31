@@ -14,6 +14,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 
 ## Özellikler
 
+- Daha saydam, ayrı compositor cam katmanı ve komşu simge büyümesi, tıklama sıçraması ve yumuşak dock geçişleri.
 - Cam hızlı kontrol paneli: ses, Wi-Fi, görünüm ve ekran/Bluetooth ayarlarına erişim.
 
 - Yüzen, ortalanmış uygulama çubuğu, sistem simgeleri, favoriler, çalışan uygulama noktaları ve simge büyüme animasyonu.
@@ -31,7 +32,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.5.0_all.deb
+sudo apt install ./nexora_0.5.1_all.deb
 nexora
 ```
 

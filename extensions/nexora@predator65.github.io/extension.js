@@ -168,12 +168,17 @@ class NexoraDock {
         this._connections = [];
         this._idle = 0;
         this._nativeDock = new NativeDockHider();
-        this.actor = new St.BoxLayout({ style_class: 'nexora-floating-dock', reactive: true });
+        this._tiles = [];
+        this.actor = new St.Widget({ layout_manager: new Clutter.BinLayout(), reactive: true });
+        this._glass = new St.Widget({ style_class: 'nexora-floating-dock', x_expand: true, y_expand: true });
+        this._row = new St.BoxLayout({ style_class: 'nexora-dock-row', reactive: true });
+        this.actor.add_child(this._glass);
+        this.actor.add_child(this._row);
         this.actor.set_pivot_point(0.5, 1);
         if (Shell.BlurEffect && Shell.BlurMode) {
             try {
-                this.actor.add_effect_with_name('nexora-dock-glass',
-                    new Shell.BlurEffect({ mode: Shell.BlurMode.BACKGROUND, sigma: 16, brightness: 0.98 }));
+                this._glass.add_effect_with_name('nexora-dock-glass',
+                    new Shell.BlurEffect({ mode: Shell.BlurMode.BACKGROUND, sigma: 7, brightness: 1.0 }));
             } catch (_) {
                 // The translucent gradient remains available without compositor blur.
             }
@@ -184,8 +189,8 @@ class NexoraDock {
         this._connect(this._appSystem, 'installed-changed', () => this._queueRebuild());
         this._connect(Main.layoutManager, 'monitors-changed', () => this._queueRebuild());
         this._connect(global.display, 'workareas-changed', () => this._position());
-        this._connect(Main.overview, 'showing', () => this.actor.hide());
-        this._connect(Main.overview, 'hidden', () => this.actor.show());
+        this._connect(Main.overview, 'showing', () => this._animateOut());
+        this._connect(Main.overview, 'hidden', () => this._animateIn());
         this._rebuild();
         this._animateIn();
     }
@@ -211,23 +216,47 @@ class NexoraDock {
         box.add_child(iconHolder);
         box.add_child(new St.Widget({ style_class: running ? 'nexora-dock-dot active' : 'nexora-dock-dot', x_align: Clutter.ActorAlign.CENTER }));
         const button = new St.Button({ child: box, style_class: 'nexora-dock-button', accessible_name: label, can_focus: true, track_hover: true });
-        button.connect('clicked', action);
-        button.connect('notify::hover', () => {
-            const active = button.hover;
-            iconHolder.remove_all_transitions();
+        const tile = { button, iconHolder };
+        this._tiles.push(tile);
+        button.connect('clicked', () => {
             if (St.Settings.get().enable_animations) {
-                iconHolder.ease({ scale_x: active ? 1.16 : 1, scale_y: active ? 1.16 : 1,
-                    translation_y: active ? -4 : 0, duration: 170, mode: Clutter.AnimationMode.EASE_OUT_QUART });
-            } else {
-                iconHolder.set_scale(1, 1);
-                iconHolder.translation_y = 0;
+                iconHolder.remove_all_transitions();
+                iconHolder.ease({ translation_y: -15, scale_x: 1.24, scale_y: 1.24,
+                    duration: 115, mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                    onComplete: () => {
+                        if (this._tiles.includes(tile))
+                            this._magnify(button.hover ? tile : null);
+                    } });
             }
+            action();
         });
+        button.connect('notify::hover', () => this._magnify(button.hover ? tile : null));
         return button;
     }
 
+    _magnify(activeTile) {
+        const activeIndex = this._tiles.indexOf(activeTile);
+        this._tiles.forEach((tile, index) => {
+            const distance = activeIndex < 0 ? Infinity : Math.abs(index - activeIndex);
+            const scale = distance === 0 ? 1.30 : distance === 1 ? 1.12 : 1;
+            const y = distance === 0 ? -9 : distance === 1 ? -3 : 0;
+            const x = distance === 1 ? Math.sign(index - activeIndex) * 3 : 0;
+            const holder = tile.iconHolder;
+            holder.remove_all_transitions();
+            if (St.Settings.get().enable_animations) {
+                holder.ease({ scale_x: scale, scale_y: scale, translation_x: x, translation_y: y,
+                    duration: 230, mode: Clutter.AnimationMode.EASE_OUT_CUBIC });
+            } else {
+                holder.set_scale(1, 1);
+                holder.translation_x = 0;
+                holder.translation_y = 0;
+            }
+        });
+    }
+
     _rebuild() {
-        this.actor.destroy_all_children();
+        this._tiles = [];
+        this._row.destroy_all_children();
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor)
             return;
@@ -244,18 +273,18 @@ class NexoraDock {
             }
         }
         const overviewIcon = new St.Icon({ icon_name: 'view-app-grid-symbolic', icon_size: iconSize - 5, style_class: 'nexora-dock-grid' });
-        this.actor.add_child(this._button(overviewIcon, 'Uygulamalar', () => Main.overview.showApps()));
+        this._row.add_child(this._button(overviewIcon, 'Uygulamalar', () => Main.overview.showApps()));
         for (const app of apps) {
             const running = app.get_state() !== Shell.AppState.STOPPED;
-            this.actor.add_child(this._button(app.create_icon_texture(iconSize), app.get_name(), () => app.activate(), running));
+            this._row.add_child(this._button(app.create_icon_texture(iconSize), app.get_name(), () => app.activate(), running));
         }
-        this.actor.add_child(new St.Widget({ style_class: 'nexora-dock-separator', y_expand: true }));
+        this._row.add_child(new St.Widget({ style_class: 'nexora-dock-separator', y_expand: true }));
         const nexoraIcon = new St.Icon({ icon_name: 'utilities-terminal-symbolic', icon_size: iconSize - 5, style_class: 'nexora-dock-brand' });
-        this.actor.add_child(this._button(nexoraIcon, 'Nexora konsolu', () => this._run(['console'])));
+        this._row.add_child(this._button(nexoraIcon, 'Nexora konsolu', () => this._run(['console'])));
         const quickIcon = new St.Icon({ icon_name: 'preferences-system-symbolic', icon_size: iconSize - 7, style_class: 'nexora-dock-brand' });
-        this.actor.add_child(this._button(quickIcon, 'Hızlı kontroller', () => this._run(['quick'])));
+        this._row.add_child(this._button(quickIcon, 'Hızlı kontroller', () => this._run(['quick'])));
         const settingsIcon = new St.Icon({ icon_name: 'view-restore-symbolic', icon_size: iconSize - 9, style_class: 'nexora-dock-brand' });
-        this.actor.add_child(this._button(settingsIcon, 'Sistem çubuğunu geri getir', () => this._restorePanel()));
+        this._row.add_child(this._button(settingsIcon, 'Sistem çubuğunu geri getir', () => this._restorePanel()));
         this._position();
     }
 
@@ -270,13 +299,30 @@ class NexoraDock {
     }
 
     _animateIn() {
-        if (!St.Settings.get().enable_animations)
+        this.actor.remove_all_transitions();
+        this.actor.show();
+        if (!St.Settings.get().enable_animations) {
+            this.actor.opacity = 255;
+            this.actor.translation_y = 0;
+            this.actor.set_scale(1, 1);
             return;
+        }
         this.actor.opacity = 0;
-        this.actor.translation_y = 12;
-        this.actor.set_scale(0.96, 0.96);
+        this.actor.translation_y = 24;
+        this.actor.set_scale(0.88, 0.92);
         this.actor.ease({ opacity: 255, translation_y: 0, scale_x: 1, scale_y: 1,
-            duration: 260, mode: Clutter.AnimationMode.EASE_OUT_QUART });
+            duration: 340, mode: Clutter.AnimationMode.EASE_OUT_CUBIC });
+    }
+
+    _animateOut() {
+        this.actor.remove_all_transitions();
+        if (!St.Settings.get().enable_animations) {
+            this.actor.hide();
+            return;
+        }
+        this.actor.ease({ opacity: 0, translation_y: 22, scale_x: 0.91, scale_y: 0.94,
+            duration: 230, mode: Clutter.AnimationMode.EASE_IN_CUBIC,
+            onComplete: () => this.actor.hide() });
     }
 
     destroy() {
