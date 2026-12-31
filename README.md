@@ -22,6 +22,8 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 
 ## Özellikler
 
+- Dock üzerinde ayrı animasyonlu Wi-Fi, ses ve saat kısayolları. Otomatik gizlemede imleç geçiş bölgesi ve optik lensin geçiş sonunda yeniden hizalanması.
+
 - Animasyonlu Wi-Fi ağ ekranı, mikrofon sessize alma, gerçek medya ilerlemesi ve şarj durumu.
 
 - Koyu, ekran kenarına birleşen dinamik çentik; açılma ve kapanmada şekil geçişleri, hızlı kontrol kartlarında etkin durum animasyonları.
@@ -57,7 +59,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.9.0_all.deb
+sudo apt install ./nexora_0.9.1_all.deb
 nexora
 ```
 

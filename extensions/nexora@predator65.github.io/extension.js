@@ -162,9 +162,11 @@ class NativeDockHider {
 }
 
 class NexoraStatus {
-    constructor(run, restorePanel) {
+    constructor(run, restorePanel, animationsEnabled) {
         this._run = run;
         this._restorePanel = restorePanel;
+        this._animationsEnabled = animationsEnabled;
+        this._controls = [];
         this._signals = [];
         this._disposed = false;
         this._sink = null;
@@ -174,20 +176,16 @@ class NexoraStatus {
         this.network = new St.Icon({ icon_name: 'network-offline-symbolic', style_class: 'nexora-status-icon' });
         this.volume = new St.Icon({ icon_name: 'audio-volume-muted-symbolic', style_class: 'nexora-status-icon' });
         this.clockLabel = new St.Label({ style_class: 'nexora-status-clock', y_align: Clutter.ActorAlign.CENTER });
-        row.add_child(this.network);
-        row.add_child(this.volume);
+        this.networkButton = this._animatedControl(this.network, 'Wi-Fi ağları', () => this._run(['wifi']));
+        this.volumeButton = this._animatedControl(this.volume, 'Ses ve hızlı kontroller', () => this._run(['quick']));
+        this.clockButton = this._animatedControl(this.clockLabel, 'Takvim ve saat', () => this._run(['calendar']));
+        row.add_child(this.networkButton);
+        row.add_child(this.volumeButton);
         row.add_child(new St.Widget({ style_class: 'nexora-status-divider', y_expand: true }));
-        row.add_child(this.clockLabel);
-        this.button = new St.Button({ child: row, style_class: 'nexora-status-surface', accessible_name: 'Saat ve hızlı kontroller', button_mask: St.ButtonMask.ONE | St.ButtonMask.THREE, can_focus: true });
-        this.actor = this.button;
-        this.button.set_width(174);
-        this.button.connect('clicked', (_, mouseButton) => {
-            if (mouseButton === 3)
-                this.menu.toggle();
-            else
-                this._run(['quick']);
-        });
-        this.menu = new PopupMenu.PopupMenu(this.button, 0.5, St.Side.BOTTOM);
+        row.add_child(this.clockButton);
+        this.actor = row;
+        this.actor.add_style_class_name('nexora-status-surface');
+        this.menu = new PopupMenu.PopupMenu(this.clockButton, 0.5, St.Side.BOTTOM);
         this.menu.actor.add_style_class_name('nexora-native-menu');
         Main.uiGroup.add_child(this.menu.actor);
         this.menu.actor.hide();
@@ -219,6 +217,41 @@ class NexoraStatus {
         this._readSink();
         this._loadNetwork();
 
+    }
+
+    _animatedControl(content, label, action) {
+        const holder = new St.Bin({ child: content, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER });
+        holder.set_pivot_point(0.5, 1.0);
+        const button = new St.Button({ child: holder, style_class: 'nexora-status-control', accessible_name: label,
+            button_mask: St.ButtonMask.ONE | St.ButtonMask.THREE, can_focus: true, track_hover: true });
+        this._controls.push(button);
+        const settle = () => {
+            holder.remove_all_transitions();
+            const active = button.hover && this._animationsEnabled();
+            const scale = active ? (content === this.clockLabel ? 1.10 : 1.24) : 1.0;
+            holder.ease({ scale_x: scale, scale_y: scale, translation_y: active ? -4 : 0,
+                duration: this._animationsEnabled() ? 230 : 0, mode: Clutter.AnimationMode.EASE_OUT_CUBIC });
+        };
+        button.connect('notify::hover', settle);
+        button.connect('clicked', (_, mouseButton) => {
+            if (mouseButton === 3) {
+                this.menu.toggle();
+                return;
+            }
+            if (this._animationsEnabled()) {
+                holder.remove_all_transitions();
+                holder.ease({ scale_x: 1.16, scale_y: 1.16, translation_y: -8, duration: 115,
+                    mode: Clutter.AnimationMode.EASE_OUT_QUAD, onComplete: settle });
+            }
+            action();
+        });
+        return button;
+    }
+
+    setInputEnabled(enabled) {
+        this.actor.reactive = enabled;
+        for (const control of this._controls)
+            control.reactive = enabled;
     }
 
     _connect(object, event, callback) {
@@ -460,7 +493,7 @@ class NexoraDock {
         this._visibilityTarget = true;
         this._menuManager = Main.panel.menuManager;
         this._appearance = this._loadAppearance();
-        this._status = new NexoraStatus(run, restorePanel);
+        this._status = new NexoraStatus(run, restorePanel, () => this._animationsEnabled());
         this.actor = new St.Widget({ layout_manager: new Clutter.BinLayout(), reactive: true, track_hover: true });
         this._lens = null;
         if (this._appearance.refraction) {
@@ -522,8 +555,9 @@ class NexoraDock {
         for (const [window, signal] of this._windowSignals)
             window.disconnect(signal);
         this._windowSignals = [];
+        const wasRevealed = this._revealedForWindow;
         this._focusedWindow = global.display.focus_window;
-        this._revealedForWindow = false;
+        this._revealedForWindow = wasRevealed && this._pointerInDockZone();
         const window = this._focusedWindow;
         if (window) {
             for (const event of ['position-changed', 'size-changed', 'notify::minimized', 'notify::fullscreen'])
@@ -551,6 +585,16 @@ class NexoraDock {
             frame.y < dock.y + dock.height && frame.y + frame.height > dock.y;
     }
 
+    _pointerInDockZone() {
+        if (!this._dockRect)
+            return false;
+        const [x, y] = global.get_pointer();
+        const dock = this._dockRect;
+        const monitor = Main.layoutManager.primaryMonitor;
+        return x >= dock.x - 10 && x <= dock.x + dock.width + 10 &&
+            y >= dock.y - 12 && y <= (monitor?.y + monitor?.height || dock.y + dock.height + 12);
+    }
+
     _cancelReveal() {
         if (this._revealTimer) {
             GLib.source_remove(this._revealTimer);
@@ -567,11 +611,11 @@ class NexoraDock {
 
     _scheduleReveal() {
         this._cancelHide();
-        if (this._revealTimer || !this._revealEdge.visible)
+        if (this._revealTimer || this._revealedForWindow || !this._revealEdge.visible)
             return;
         this._revealTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 180, () => {
             this._revealTimer = 0;
-            if (!this._disposed && this._revealEdge.hover && this._revealEdge.visible) {
+            if (!this._disposed && this._pointerInDockZone() && this._revealEdge.visible) {
                 this._revealedForWindow = true;
                 this._syncVisibility();
             }
@@ -582,12 +626,16 @@ class NexoraDock {
     _scheduleHide() {
         if (this._hideTimer || !this._revealedForWindow)
             return;
-        this._hideTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 450, () => {
+        this._hideTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 550, () => {
             this._hideTimer = 0;
             if (!this._disposed && !this.actor.hover && !this._revealEdge.hover &&
                 !this._dragging && !this._appMenu?.isOpen && !this._status.menu.isOpen) {
-                this._revealedForWindow = false;
-                this._syncVisibility();
+                if (this._pointerInDockZone()) {
+                    this._scheduleHide();
+                } else {
+                    this._revealedForWindow = false;
+                    this._syncVisibility();
+                }
             }
             return GLib.SOURCE_REMOVE;
         });
@@ -970,7 +1018,7 @@ class NexoraDock {
         this._row.reactive = enabled;
         for (const tile of this._tiles)
             tile.button.reactive = enabled;
-        this._status.actor.reactive = enabled;
+        this._status.setInputEnabled(enabled);
         const manager = Main.layoutManager;
         const index = manager._findActor(this.actor);
         if (index >= 0) {
@@ -985,21 +1033,30 @@ class NexoraDock {
         this.actor.remove_all_transitions();
         this.actor.show();
         if (!this._animationsEnabled()) {
+            this._lens?.actor.show();
             this.actor.opacity = 255;
             this.actor.translation_y = 0;
             this.actor.set_scale(1, 1);
             return;
         }
+        this._lens?.actor.hide();
         this.actor.opacity = 0;
         this.actor.translation_y = 37;
         this.actor.set_scale(0.90, 0.87);
         this.actor.ease({ opacity: 255, translation_y: 0, scale_x: 1, scale_y: 1,
-            duration: 370, mode: Clutter.AnimationMode.EASE_OUT_QUART });
+            duration: 370, mode: Clutter.AnimationMode.EASE_OUT_QUART, onComplete: () => {
+                if (this._visibilityTarget && this._lens) {
+                    this._lens.actor.opacity = 0;
+                    this._lens.actor.show();
+                    this._lens.actor.ease({opacity: 255, duration: 100, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+                }
+            } });
     }
 
     _animateOut() {
         this._visibilityTarget = false;
         this._setDockInput(false);
+        this._lens?.actor.hide();
         this.actor.remove_all_transitions();
         if (!this._animationsEnabled()) {
             this.actor.hide();
