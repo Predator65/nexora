@@ -3,6 +3,7 @@
 
 const { Clutter, Gio, GLib, GObject, Shell, St } = imports.gi;
 const Main = imports.ui.main;
+const AppFavorites = imports.ui.appFavorites;
 const PanelMenu = imports.ui.panelMenu;
 const PopupMenu = imports.ui.popupMenu;
 const ExtensionUtils = imports.misc.extensionUtils;
@@ -24,6 +25,130 @@ function launcher() {
     return ['/usr/bin/nexora'];
 }
 
+class NexoraDock {
+    constructor(run) {
+        this._run = run;
+        this._appSystem = Shell.AppSystem.get_default();
+        this._favorites = AppFavorites.getAppFavorites();
+        this._connections = [];
+        this._idle = 0;
+        this.actor = new St.BoxLayout({ style_class: 'nexora-floating-dock', reactive: true });
+        this.actor.set_pivot_point(0.5, 1);
+        if (Shell.BlurEffect && Shell.BlurMode) {
+            try {
+                this.actor.add_effect_with_name('nexora-dock-glass',
+                    new Shell.BlurEffect({ mode: Shell.BlurMode.BACKGROUND, sigma: 8, brightness: 0.90 }));
+            } catch (_) {
+                // The translucent gradient remains available without compositor blur.
+            }
+        }
+        Main.layoutManager.addChrome(this.actor, { affectsStruts: false, trackFullscreen: true });
+        this._connect(this._favorites, 'changed', () => this._queueRebuild());
+        this._connect(this._appSystem, 'app-state-changed', () => this._queueRebuild());
+        this._connect(this._appSystem, 'installed-changed', () => this._queueRebuild());
+        this._connect(Main.layoutManager, 'monitors-changed', () => this._queueRebuild());
+        this._connect(global.display, 'workareas-changed', () => this._position());
+        this._connect(Main.overview, 'showing', () => this.actor.hide());
+        this._connect(Main.overview, 'hidden', () => this.actor.show());
+        this._rebuild();
+        this._animateIn();
+    }
+
+    _connect(object, signal, callback) {
+        this._connections.push([object, object.connect(signal, callback)]);
+    }
+
+    _queueRebuild() {
+        if (this._idle)
+            return;
+        this._idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._idle = 0;
+            this._rebuild();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _button(icon, label, action, running = false) {
+        const box = new St.BoxLayout({ vertical: true, style_class: 'nexora-dock-tile' });
+        const iconHolder = new St.Bin({ child: icon, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER });
+        iconHolder.set_pivot_point(0.5, 1.0);
+        box.add_child(iconHolder);
+        box.add_child(new St.Widget({ style_class: running ? 'nexora-dock-dot active' : 'nexora-dock-dot', x_align: Clutter.ActorAlign.CENTER }));
+        const button = new St.Button({ child: box, style_class: 'nexora-dock-button', accessible_name: label, can_focus: true, track_hover: true });
+        button.connect('clicked', action);
+        button.connect('notify::hover', () => {
+            const active = button.hover;
+            iconHolder.remove_all_transitions();
+            if (St.Settings.get().enable_animations) {
+                iconHolder.ease({ scale_x: active ? 1.16 : 1, scale_y: active ? 1.16 : 1,
+                    translation_y: active ? -4 : 0, duration: 170, mode: Clutter.AnimationMode.EASE_OUT_QUART });
+            } else {
+                iconHolder.set_scale(1, 1);
+                iconHolder.translation_y = 0;
+            }
+        });
+        return button;
+    }
+
+    _rebuild() {
+        this.actor.destroy_all_children();
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
+        const iconSize = monitor.width < 800 ? 35 : 43;
+        const maximum = Math.max(3, Math.min(13, Math.floor((monitor.width - 100) / (iconSize + 17)) - 2));
+        const apps = [];
+        const included = new Set();
+        for (const app of [...this._favorites.getFavorites(), ...this._appSystem.get_running()]) {
+            if (apps.length >= maximum)
+                break;
+            if (!included.has(app.get_id())) {
+                included.add(app.get_id());
+                apps.push(app);
+            }
+        }
+        const overviewIcon = new St.Icon({ icon_name: 'view-app-grid-symbolic', icon_size: iconSize - 5, style_class: 'nexora-dock-grid' });
+        this.actor.add_child(this._button(overviewIcon, 'Uygulamalar', () => Main.overview.showApps()));
+        for (const app of apps) {
+            const running = app.get_state() !== Shell.AppState.STOPPED;
+            this.actor.add_child(this._button(app.create_icon_texture(iconSize), app.get_name(), () => app.activate(), running));
+        }
+        this.actor.add_child(new St.Widget({ style_class: 'nexora-dock-separator', y_expand: true }));
+        const nexoraIcon = new St.Icon({ icon_name: 'utilities-terminal-symbolic', icon_size: iconSize - 5, style_class: 'nexora-dock-brand' });
+        this.actor.add_child(this._button(nexoraIcon, 'Nexora konsolu', () => this._run(['console'])));
+        this._position();
+    }
+
+    _position() {
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
+        const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+        const [, width] = this.actor.get_preferred_width(-1);
+        const [, height] = this.actor.get_preferred_height(width);
+        this.actor.set_position(Math.round(area.x + (area.width - width) / 2), Math.round(area.y + area.height - height - 12));
+    }
+
+    _animateIn() {
+        if (!St.Settings.get().enable_animations)
+            return;
+        this.actor.opacity = 0;
+        this.actor.translation_y = 12;
+        this.actor.set_scale(0.96, 0.96);
+        this.actor.ease({ opacity: 255, translation_y: 0, scale_x: 1, scale_y: 1,
+            duration: 260, mode: Clutter.AnimationMode.EASE_OUT_QUART });
+    }
+
+    destroy() {
+        if (this._idle)
+            GLib.source_remove(this._idle);
+        for (const [object, signal] of this._connections)
+            object.disconnect(signal);
+        Main.layoutManager.removeChrome(this.actor);
+        this.actor.destroy();
+    }
+}
+
 const NexoraButton = GObject.registerClass(
 class NexoraButton extends PanelMenu.Button {
     _init() {
@@ -33,6 +158,7 @@ class NexoraButton extends PanelMenu.Button {
         this._statusRequest = null;
         this._blur = null;
         this._panelGlass = false;
+        this._dock = null;
         this._panelSettings = null;
         this._previousPanelValues = new Map();
         this._extensionStateId = Main.extensionManager.connect('extension-state-changed', (_, extension) => {
@@ -84,8 +210,20 @@ class NexoraButton extends PanelMenu.Button {
         this._glassToggle = new PopupMenu.PopupSwitchMenuItem('Cam görev çubuğu', true);
         this._glassToggle.connect('toggled', (_, enabled) => this._setPanelGlass(enabled));
         this.menu.addMenuItem(this._glassToggle);
+        this._dockToggle = new PopupMenu.PopupSwitchMenuItem('Yüzen uygulama çubuğu', true);
+        this._dockToggle.connect('toggled', (_, enabled) => this._setDock(enabled));
+        this.menu.addMenuItem(this._dockToggle);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._addAction('Adayı kapat', 'window-close-symbolic', ['quit']);
+    }
+
+    _setDock(enabled) {
+        if (enabled && !this._dock)
+            this._dock = new NexoraDock(args => this._run(args));
+        else if (!enabled && this._dock) {
+            this._dock.destroy();
+            this._dock = null;
+        }
     }
 
     _setPanelGlass(enabled) {
@@ -246,6 +384,7 @@ class NexoraButton extends PanelMenu.Button {
         this._removeBlur();
         Main.extensionManager.disconnect(this._extensionStateId);
         this._setPanelGlass(false);
+        this._setDock(false);
         super.destroy();
     }
 });
@@ -258,6 +397,7 @@ function enable() {
     indicator = new NexoraButton();
     Main.panel.addToStatusArea('nexora', indicator, 0, 'right');
     indicator._setPanelGlass(true);
+    indicator._setDock(true);
 }
 
 function disable() {

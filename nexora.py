@@ -2,6 +2,8 @@
 """Nexora: a native Linux desktop activity capsule."""
 import argparse
 import codecs
+import ctypes
+import ctypes.util
 import json
 import math
 import os
@@ -13,7 +15,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.3.0'
+VERSION = '0.4.0'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -225,6 +227,87 @@ class Console(QtWidgets.QWidget):
             self.stop_button.setEnabled(False)
 
 
+class OutsideClickWatcher(QtCore.QObject):
+    """Listen for XInput2 raw button presses only while the island is open."""
+    pressed = QtCore.pyqtSignal()
+
+    class EventMask(ctypes.Structure):
+        _fields_ = [('deviceid', ctypes.c_int), ('mask_len', ctypes.c_int),
+                    ('mask', ctypes.POINTER(ctypes.c_ubyte))]
+
+    class Cookie(ctypes.Structure):
+        _fields_ = [('type', ctypes.c_int), ('serial', ctypes.c_ulong), ('send_event', ctypes.c_int),
+                    ('display', ctypes.c_void_p), ('extension', ctypes.c_int), ('evtype', ctypes.c_int),
+                    ('cookie', ctypes.c_uint), ('data', ctypes.c_void_p)]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.display = None
+        self.notifier = None
+        self.available = False
+        if QtWidgets.QApplication.platformName() != 'xcb':
+            return
+        try:
+            self.x11 = ctypes.CDLL(ctypes.util.find_library('X11') or 'libX11.so.6')
+            self.xi = ctypes.CDLL(ctypes.util.find_library('Xi') or 'libXi.so.6')
+            self.x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            self.x11.XOpenDisplay.restype = ctypes.c_void_p
+            self.x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+            self.x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+            self.x11.XDefaultRootWindow.restype = ctypes.c_ulong
+            self.x11.XConnectionNumber.argtypes = [ctypes.c_void_p]
+            self.x11.XPending.argtypes = [ctypes.c_void_p]
+            self.x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            self.x11.XFlush.argtypes = [ctypes.c_void_p]
+            self.xi.XIQueryVersion.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+            self.xi.XISelectEvents.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(self.EventMask), ctypes.c_int]
+            self.available = True
+        except OSError:
+            pass
+
+    def start(self):
+        if not self.available or self.display:
+            return
+        self.display = self.x11.XOpenDisplay(None)
+        if not self.display:
+            return
+        major, minor = ctypes.c_int(2), ctypes.c_int(0)
+        if self.xi.XIQueryVersion(self.display, ctypes.byref(major), ctypes.byref(minor)) != 0:
+            self.stop()
+            return
+        raw_button_press = 15
+        mask = (ctypes.c_ubyte * 2)()
+        mask[raw_button_press // 8] = 1 << (raw_button_press % 8)
+        event_mask = self.EventMask(1, len(mask), mask)  # XIAllMasterDevices
+        root = self.x11.XDefaultRootWindow(self.display)
+        if self.xi.XISelectEvents(self.display, root, ctypes.byref(event_mask), 1) != 0:
+            self.stop()
+            return
+        self.x11.XFlush(self.display)
+        self.notifier = QtCore.QSocketNotifier(self.x11.XConnectionNumber(self.display), QtCore.QSocketNotifier.Type.Read, self)
+        self.notifier.activated.connect(self.read_events)
+
+    def read_events(self, *_):
+        pressed = False
+        event = (ctypes.c_long * 24)()
+        while self.display and self.x11.XPending(self.display):
+            self.x11.XNextEvent(self.display, ctypes.byref(event))
+            cookie = ctypes.cast(ctypes.byref(event), ctypes.POINTER(self.Cookie)).contents
+            if cookie.type == 35 and cookie.evtype == 15:  # GenericEvent, XI_RawButtonPress
+                pressed = True
+        if pressed:
+            self.pressed.emit()
+
+    def stop(self):
+        if self.notifier is not None:
+            self.notifier.setEnabled(False)
+            self.notifier.deleteLater()
+            self.notifier = None
+        if self.display:
+            self.x11.XCloseDisplay(self.display)
+            self.display = None
+
+
 class Island(QtWidgets.QWidget):
     def __init__(self, edge=None):
         flags = (QtCore.Qt.WindowType.FramelessWindowHint | QtCore.Qt.WindowType.Tool |
@@ -243,6 +326,8 @@ class Island(QtWidgets.QWidget):
         self.completed = False
         self.expanded = False
         self.console_open = False
+        self.outside_clicks = OutsideClickWatcher(self)
+        self.outside_clicks.pressed.connect(self.collapse_if_outside)
         self.power = battery()
         self.media = Media(self)
         self.media.changed.connect(self.update_media)
@@ -263,17 +348,17 @@ class Island(QtWidgets.QWidget):
             QPushButton#header:hover { background: #222a35; }
             QPushButton#primary { background: #b8d7ff; color: #142031; border: 0; }
             QPushButton#primary:hover { background: #d0e5ff; }
-            QFrame#card { background: rgba(191, 213, 255, 19); border: 1px solid rgba(223, 236, 255, 47); border-radius: 17px; }
+            QFrame#card { background: rgba(175, 194, 222, 12); border: 1px solid rgba(223, 236, 255, 24); border-radius: 17px; }
             QPlainTextEdit#consoleOutput, QLineEdit#consoleInput { background: rgba(4, 11, 23, 128); border: 1px solid rgba(210, 230, 255, 48); border-radius: 11px; padding: 9px; font-family: "DejaVu Sans Mono"; font-size: 11px; color: #dcecff; selection-background-color: #426490; }
             QProgressBar { border: 0; border-radius: 3px; background: #343e4e; }
             QProgressBar::chunk { border-radius: 3px; background: #b8d7ff; }
         ''')
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(20, 3, 20, 8)
+        root.setContentsMargins(20, 2, 20, 8)
         root.setSpacing(5)
         root.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetNoConstraint)
         self.header = QtWidgets.QPushButton(objectName='header', cursor=QtCore.Qt.CursorShape.PointingHandCursor)
-        self.header.setFixedHeight(35)
+        self.header.setFixedHeight(31)
         self.header.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         self.header.clicked.connect(self.toggle)
         root.addWidget(self.header)
@@ -287,8 +372,18 @@ class Island(QtWidgets.QWidget):
         self.track.setObjectName('title')
         self.artist = Text('Bir medya oynatıcı aç')
         self.artist.setObjectName('secondary')
-        media_layout.addWidget(self.track)
-        media_layout.addWidget(self.artist)
+        media_row = QtWidgets.QHBoxLayout()
+        self.art = QtWidgets.QLabel('♫')
+        self.art.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.art.setFixedSize(46, 46)
+        self.art.setStyleSheet('background: #222735; color: #c2d7fa; border-radius: 9px; font-size: 23px;')
+        self.art_url = None
+        media_row.addWidget(self.art)
+        media_text = QtWidgets.QVBoxLayout()
+        media_text.addWidget(self.track)
+        media_text.addWidget(self.artist)
+        media_row.addLayout(media_text, 1)
+        media_layout.addLayout(media_row)
         controls = QtWidgets.QHBoxLayout()
         self.media_buttons = {}
         for text, action, name in [('◀◀', 'Previous', 'Önceki'), ('▶', 'PlayPause', 'Oynat veya duraklat'), ('▶▶', 'Next', 'Sonraki')]:
@@ -297,10 +392,12 @@ class Island(QtWidgets.QWidget):
             self.media_buttons[action] = button
             controls.addWidget(button)
         media_layout.addLayout(controls)
-        details.addWidget(media_card)
+        activity_row = QtWidgets.QHBoxLayout()
+        activity_row.setSpacing(7)
+        activity_row.addWidget(media_card, 3)
 
         focus_card, focus_layout = self.card('ODAK ZAMANI')
-        focus_row = QtWidgets.QHBoxLayout()
+        focus_row = QtWidgets.QVBoxLayout()
         self.remaining_label = QtWidgets.QLabel(objectName='number')
         focus_row.addWidget(self.remaining_label, 1)
         self.timer_button = QtWidgets.QPushButton('Başlat', objectName='primary')
@@ -310,7 +407,8 @@ class Island(QtWidgets.QWidget):
         self.progress = QtWidgets.QProgressBar(textVisible=False, maximum=1000)
         self.progress.setFixedHeight(6)
         focus_layout.addWidget(self.progress)
-        details.addWidget(focus_card)
+        activity_row.addWidget(focus_card, 2)
+        details.addLayout(activity_row)
         footer = QtWidgets.QHBoxLayout()
         self.power_label = QtWidgets.QLabel(objectName='secondary')
         footer.addWidget(self.power_label, 1)
@@ -380,8 +478,8 @@ class Island(QtWidgets.QWidget):
 
     def target_rect(self, expanded):
         area = QtWidgets.QApplication.primaryScreen().availableGeometry()
-        width = min(area.width(), (590 if self.console_open else 404) if expanded else 280)
-        height = min(area.height(), (365 if self.console_open else 304) if expanded else 43)
+        width = min(area.width(), (590 if self.console_open else 465) if expanded else 230)
+        height = min(area.height(), (365 if self.console_open else 221) if expanded else 37)
         x = area.x() + (area.width() - width) // 2
         y = area.y() if self.edge == 'top' else area.bottom() - height + 1
         return QtCore.QRect(x, y, width, height)
@@ -391,6 +489,8 @@ class Island(QtWidgets.QWidget):
         self.fade.stop()
         self.setGeometry(self.target_rect(self.expanded))
         self.stack.setVisible(self.expanded)
+        if not self.expanded:
+            self.stack.setCurrentIndex(0)
         self.content_effect.setEnabled(False)
         self.update()
 
@@ -401,7 +501,7 @@ class Island(QtWidgets.QWidget):
         if self.edge == 'bottom':
             painter.translate(0, height)
             painter.scale(1, -1)
-        shoulder, radius = 17, min(25, height / 2)
+        shoulder, radius = 15, min(28, height / 2)
         outline = QtGui.QPainterPath()
         outline.moveTo(0, 0)
         outline.lineTo(width, 0)
@@ -414,14 +514,14 @@ class Island(QtWidgets.QWidget):
         outline.cubicTo(shoulder, 8, 12, 0, 0, 0)
         outline.closeSubpath()
         glass = QtGui.QLinearGradient(0, 0, width * .75, height)
-        glass.setColorAt(0, QtGui.QColor(66, 83, 113, 238))
-        glass.setColorAt(.35, QtGui.QColor(20, 31, 50, 223))
-        glass.setColorAt(1, QtGui.QColor(9, 16, 31, 237))
+        glass.setColorAt(0, QtGui.QColor(34, 38, 48, 248))
+        glass.setColorAt(.35, QtGui.QColor(9, 11, 16, 246))
+        glass.setColorAt(1, QtGui.QColor(6, 8, 14, 248))
         painter.fillPath(outline, glass)
         light = QtGui.QLinearGradient(0, 0, width, height)
-        light.setColorAt(0, QtGui.QColor(225, 241, 255, 175))
+        light.setColorAt(0, QtGui.QColor(192, 215, 240, 100))
         light.setColorAt(.45, QtGui.QColor(161, 192, 245, 46))
-        light.setColorAt(1, QtGui.QColor(220, 236, 255, 105))
+        light.setColorAt(1, QtGui.QColor(220, 236, 255, 55))
         painter.setPen(QtGui.QPen(QtGui.QBrush(light), 1.2))
         painter.drawPath(outline)
 
@@ -429,9 +529,15 @@ class Island(QtWidgets.QWidget):
         if self.animation.state() == QtCore.QAbstractAnimation.State.Running or self.fade.state() == QtCore.QAbstractAnimation.State.Running:
             return
         self.stack.setVisible(self.expanded)
+        if not self.expanded:
+            self.stack.setCurrentIndex(0)
         self.content_effect.setEnabled(False)
 
     def transition(self):
+        if self.expanded:
+            self.outside_clicks.start()
+        else:
+            self.outside_clicks.stop()
         self.update_header()
         self.animation.stop()
         self.fade.stop()
@@ -449,7 +555,27 @@ class Island(QtWidgets.QWidget):
 
     def toggle(self):
         self.expanded = not self.expanded
+        if not self.expanded:
+            self.console_open = False
         self.transition()
+
+    def collapse_if_outside(self):
+        if not self.expanded:
+            return
+        position = QtGui.QCursor.pos()
+        if self.frameGeometry().contains(position):
+            return
+        popup = QtWidgets.QApplication.activePopupWidget()
+        if popup and popup.frameGeometry().contains(position):
+            return
+        self.toggle()
+
+    def event(self, event):
+        if (event.type() == QtCore.QEvent.Type.WindowDeactivate and
+                getattr(self, 'expanded', False) and not self.outside_clicks.display and
+                not QtWidgets.QApplication.activePopupWidget()):
+            self.toggle()
+        return super().event(event)
 
     def open_console(self):
         self.console_open = True
@@ -471,6 +597,20 @@ class Island(QtWidgets.QWidget):
         self.update_header()
 
     def update_media(self):
+        url = self.media.properties.get('Metadata', {}).get('mpris:artUrl', '')
+        if url != self.art_url:
+            self.art_url = url
+            local = QtCore.QUrl(str(url)).toLocalFile()
+            image = QtGui.QPixmap()
+            if local and Path(local).is_file():
+                reader = QtGui.QImageReader(local)
+                reader.setScaledSize(QtCore.QSize(46, 46))
+                image = QtGui.QPixmap.fromImage(reader.read())
+            if image.isNull():
+                self.art.clear()
+                self.art.setText('♫')
+            else:
+                self.art.setPixmap(image)
         self.track.setText(self.media.title or 'Etkin medya yok')
         self.artist.setText(self.media.artist or ('Medya oynatıcı' if self.media.service else 'Bir medya oynatıcı aç'))
         self.media_buttons['Previous'].setEnabled(bool(self.media.properties.get('CanGoPrevious')))
@@ -667,6 +807,7 @@ def main():
         raise RuntimeError(server.errorString())
     island = Island(args.edge)
     app.aboutToQuit.connect(island.console.process.kill)
+    app.aboutToQuit.connect(island.outside_clicks.stop)
 
     def accept():
         while server.hasPendingConnections():

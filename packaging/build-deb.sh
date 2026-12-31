@@ -21,7 +21,7 @@ Package: nexora
 Version: $version
 Architecture: all
 Maintainer: Nexora Contributors <nexora@users.noreply.github.com>
-Depends: python3 (>= 3.9), python3-pyqt6
+Depends: python3 (>= 3.9), python3-pyqt6, libx11-6, libxi6
 Recommends: libnotify-bin
 Section: utils
 Priority: optional

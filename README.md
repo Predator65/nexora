@@ -4,12 +4,16 @@
 
 ![Nexora arayüzü](docs/preview.png)
 
+![Yüzen uygulama çubuğu](docs/dock.png)
+
 ![Nexora konsolu](docs/console.png)
 
 Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya alt kenarında bulunan tek bir kompakt kapsülde birleştirir.
 
 ## Özellikler
 
+- Yüzen, ortalanmış uygulama çubuğu, sistem simgeleri, favoriler, çalışan uygulama noktaları ve simge büyüme animasyonu.
+- Ada dışında tıkladığında otomatik daralma (X11 XInput2; Wayland ortamında odak kaybı).
 - Ekranın kenarına birleşen çentik formu, yarı saydam cam katmanları ve yumuşak geçişler.
 - Ada içinde Bash komutları çalıştıran, çıktı gösteren ve çalışma dizini seçilebilen konsol.
 - MPRIS uyumlu medya oynatıcılarında parça ve sanatçı bilgisi, oynatma kontrolleri.
@@ -23,7 +27,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.3.0_all.deb
+sudo apt install ./nexora_0.4.0_all.deb
 nexora
 ```
 
@@ -41,6 +45,8 @@ GNOME 43 veya 44 üzerinde `.deb` paketini kurduktan sonra oturumu kapatıp tekr
 ```sh
 gnome-extensions enable nexora@predator65.github.io
 ```
+
+Yüzen uygulama çubuğu, GNOME favorilerini ve çalışan uygulamaları gösterir. Panel menüsündeki Yüzen uygulama çubuğu anahtarıyla dock açılıp kapatılabilir.
 
 Panelin sağındaki Nexora düğmesinden adayı, konsolu ve odak zamanlayıcısını yönetebilirsin. Cam görev çubuğu anahtarı, Dash to Panel kullanıyorsan onun renk, gradyan ve saydamlık seçeneklerine de uygulanır. Kapatıldığında önceki değerler geri yüklenir. GNOME'un hareket azaltma tercihi menü animasyonunu da etkiler. Qt adası yarı saydam çizilir, GNOME panel menüsü yerel compositor bulanıklığı kullanır.
 
