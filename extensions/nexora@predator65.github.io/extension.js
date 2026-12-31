@@ -232,7 +232,7 @@ class NexoraDock {
         if (!monitor)
             return;
         const iconSize = monitor.width < 800 ? 35 : 43;
-        const maximum = Math.max(3, Math.min(13, Math.floor((monitor.width - 100) / (iconSize + 17)) - 3));
+        const maximum = Math.max(3, Math.min(13, Math.floor((monitor.width - 100) / (iconSize + 17)) - 4));
         const apps = [];
         const included = new Set();
         for (const app of [...this._favorites.getFavorites(), ...this._appSystem.get_running()]) {
@@ -252,6 +252,8 @@ class NexoraDock {
         this.actor.add_child(new St.Widget({ style_class: 'nexora-dock-separator', y_expand: true }));
         const nexoraIcon = new St.Icon({ icon_name: 'utilities-terminal-symbolic', icon_size: iconSize - 5, style_class: 'nexora-dock-brand' });
         this.actor.add_child(this._button(nexoraIcon, 'Nexora konsolu', () => this._run(['console'])));
+        const quickIcon = new St.Icon({ icon_name: 'preferences-system-symbolic', icon_size: iconSize - 7, style_class: 'nexora-dock-brand' });
+        this.actor.add_child(this._button(quickIcon, 'Hızlı kontroller', () => this._run(['quick'])));
         const settingsIcon = new St.Icon({ icon_name: 'view-restore-symbolic', icon_size: iconSize - 9, style_class: 'nexora-dock-brand' });
         this.actor.add_child(this._button(settingsIcon, 'Sistem çubuğunu geri getir', () => this._restorePanel()));
         this._position();

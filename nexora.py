@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.4.3'
+VERSION = '0.5.0'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -308,6 +308,108 @@ class OutsideClickWatcher(QtCore.QObject):
             self.display = None
 
 
+class QuickPanel(QtWidgets.QWidget):
+    """Event-driven controls for the actual Linux desktop session."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.processes = set()
+        self.muted = False
+        self.wifi_enabled = False
+        self.dark = False
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(8, 4, 8, 8)
+        self.date = QtWidgets.QLabel(objectName='title')
+        layout.addWidget(self.date)
+        volume = QtWidgets.QFrame(objectName='card')
+        row = QtWidgets.QHBoxLayout(volume)
+        self.mute = QtWidgets.QPushButton('Ses')
+        self.mute.clicked.connect(lambda: self.run('wpctl', ['set-mute', '@DEFAULT_AUDIO_SINK@', 'toggle'], self.refresh_volume))
+        row.addWidget(self.mute)
+        self.slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+        self.slider.setRange(0, 100)
+        self.slider.sliderReleased.connect(self.set_volume)
+        self.slider.setEnabled(bool(shutil.which('wpctl')))
+        row.addWidget(self.slider, 1)
+        self.level = QtWidgets.QLabel('–')
+        row.addWidget(self.level)
+        layout.addWidget(volume)
+        tiles = QtWidgets.QGridLayout()
+        self.wifi = QtWidgets.QPushButton('Wi-Fi')
+        self.wifi.clicked.connect(lambda: self.run('nmcli', ['radio', 'wifi', 'off' if self.wifi_enabled else 'on'], self.refresh_wifi))
+        self.wifi.setEnabled(bool(shutil.which('nmcli')))
+        self.theme = QtWidgets.QPushButton('Görünüm')
+        self.theme.clicked.connect(lambda: self.run('gsettings', ['set', 'org.gnome.desktop.interface', 'color-scheme', 'default' if self.dark else 'prefer-dark'], self.refresh_theme))
+        self.theme.setEnabled(bool(shutil.which('gsettings')))
+        tiles.addWidget(self.wifi, 0, 0)
+        tiles.addWidget(self.theme, 0, 1)
+        for col, (label, page) in enumerate([('Ekran', 'display'), ('Bluetooth', 'bluetooth')]):
+            button = QtWidgets.QPushButton(label)
+            button.setEnabled(bool(shutil.which('gnome-control-center')))
+            button.clicked.connect(lambda checked=False, value=page: QtCore.QProcess.startDetached('gnome-control-center', [value]))
+            tiles.addWidget(button, 1, col)
+        layout.addLayout(tiles)
+        self.error = QtWidgets.QLabel(objectName='secondary')
+        layout.addWidget(self.error)
+
+    def run(self, program, args, callback=None):
+        if not shutil.which(program):
+            self.error.setText(f'{program} kullanılamıyor')
+            return
+        process = QtCore.QProcess(self)
+        self.processes.add(process)
+        def finished(code, status):
+            output = bytes(process.readAllStandardOutput()).decode(errors='replace').strip()
+            if code == 0:
+                if callback:
+                    callback(output)
+            else:
+                self.error.setText(f'{program}: işlem tamamlanamadı')
+            self.processes.discard(process)
+            process.deleteLater()
+        process.finished.connect(finished)
+        def failed(error):
+            if error == QtCore.QProcess.ProcessError.FailedToStart:
+                self.error.setText(f'{program} başlatılamadı')
+                self.processes.discard(process)
+                process.deleteLater()
+        process.errorOccurred.connect(failed)
+        process.start(program, args)
+
+    def refresh(self):
+        self.date.setText(QtCore.QLocale(QtCore.QLocale.Language.Turkish).toString(QtCore.QDateTime.currentDateTime(), 'dddd, d MMMM  ·  HH:mm'))
+        self.error.clear()
+        self.refresh_volume()
+        self.refresh_wifi()
+        self.refresh_theme()
+
+    def refresh_volume(self, *_):
+        def update(output):
+            try:
+                value = round(float(output.split()[1]) * 100)
+            except (IndexError, ValueError):
+                return
+            self.muted = '[MUTED]' in output
+            self.slider.setValue(min(100, value))
+            self.level.setText(f'%{value}')
+            self.mute.setText('Sessiz' if self.muted else 'Ses açık')
+        self.run('wpctl', ['get-volume', '@DEFAULT_AUDIO_SINK@'], update)
+
+    def set_volume(self):
+        self.run('wpctl', ['set-volume', '@DEFAULT_AUDIO_SINK@', f'{self.slider.value()}%'], self.refresh_volume)
+
+    def refresh_wifi(self, *_):
+        def update(output):
+            self.wifi_enabled = output == 'enabled'
+            self.wifi.setText('Wi-Fi açık' if self.wifi_enabled else 'Wi-Fi kapalı')
+        self.run('nmcli', ['radio', 'wifi'], update)
+
+    def refresh_theme(self, *_):
+        def update(output):
+            self.dark = 'prefer-dark' in output
+            self.theme.setText('Koyu görünüm' if self.dark else 'Açık görünüm')
+        self.run('gsettings', ['get', 'org.gnome.desktop.interface', 'color-scheme'], update)
+
+
 class Island(QtWidgets.QWidget):
     def __init__(self, edge=None):
         flags = (QtCore.Qt.WindowType.FramelessWindowHint | QtCore.Qt.WindowType.Tool |
@@ -417,6 +519,9 @@ class Island(QtWidgets.QWidget):
         console_button = QtWidgets.QPushButton("⌘  Konsol")
         console_button.clicked.connect(self.open_console)
         footer.addWidget(console_button)
+        quick_button = QtWidgets.QPushButton("Kontroller")
+        quick_button.clicked.connect(self.open_quick)
+        footer.addWidget(quick_button)
         footer.addWidget(settings)
         details.addLayout(footer)
         self.stack = QtWidgets.QStackedWidget()
@@ -434,6 +539,15 @@ class Island(QtWidgets.QWidget):
         back.clicked.connect(self.close_console)
         terminal_layout.addWidget(back)
         self.stack.addWidget(terminal_page)
+        quick_page = QtWidgets.QWidget()
+        quick_layout = QtWidgets.QVBoxLayout(quick_page)
+        quick_layout.setContentsMargins(5, 0, 5, 5)
+        self.quick = QuickPanel()
+        quick_layout.addWidget(self.quick)
+        back_quick = QtWidgets.QPushButton('‹  Etkinliklere dön')
+        back_quick.clicked.connect(self.close_console)
+        quick_layout.addWidget(back_quick)
+        self.stack.addWidget(quick_page)
         root.addWidget(self.stack)
         self.stack.hide()
         self.content_effect = QtWidgets.QGraphicsOpacityEffect(self.stack)
@@ -478,8 +592,8 @@ class Island(QtWidgets.QWidget):
 
     def target_rect(self, expanded):
         area = QtWidgets.QApplication.primaryScreen().availableGeometry()
-        width = min(area.width(), (590 if self.console_open else 465) if expanded else 230)
-        height = min(area.height(), (365 if self.console_open else 221) if expanded else 37)
+        width = min(area.width(), (590 if self.console_open else 475 if self.stack.currentIndex() == 2 else 465) if expanded else 230)
+        height = min(area.height(), (365 if self.console_open else 302 if self.stack.currentIndex() == 2 else 221) if expanded else 37)
         x = area.x() + (area.width() - width) // 2
         y = area.y() if self.edge == 'top' else area.bottom() - height + 1
         return QtCore.QRect(x, y, width, height)
@@ -590,6 +704,14 @@ class Island(QtWidgets.QWidget):
         self.show()
         self.activateWindow()
         self.console.input.setFocus()
+
+    def open_quick(self):
+        self.console_open = False
+        self.expanded = True
+        self.stack.setCurrentIndex(2)
+        self.quick.refresh()
+        self.transition()
+        self.show()
 
     def close_console(self):
         self.console_open = False
@@ -731,10 +853,12 @@ def command(island, request):
         island.show()
         if not island.expanded:
             island.toggle()
-        elif island.console_open:
+        elif island.stack.currentIndex() != 0:
             island.close_console()
     elif action == 'console':
         island.open_console()
+    elif action == 'quick':
+        island.open_quick()
     elif action == 'timer':
         minutes = int(request['minutes'])
         if not 1 <= minutes <= 1440:
@@ -777,7 +901,7 @@ def send_request(request):
 
 def main():
     parser = argparse.ArgumentParser(description='Nexora — Linux etkinlik adası')
-    parser.add_argument('command', nargs='?', default='show', choices=['show', 'open', 'toggle', 'console', 'timer', 'stop', 'status', 'quit'])
+    parser.add_argument('command', nargs='?', default='show', choices=['show', 'open', 'toggle', 'console', 'quick', 'timer', 'stop', 'status', 'quit'])
     parser.add_argument('--minutes', type=int, default=25)
     parser.add_argument('--edge', choices=['top', 'bottom'])
     parser.add_argument('--version', action='version', version=VERSION)

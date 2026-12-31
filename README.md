@@ -8,9 +8,13 @@
 
 ![Nexora konsolu](docs/console.png)
 
+![Hızlı kontrol paneli](docs/quick.png)
+
 Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya alt kenarında bulunan tek bir kompakt kapsülde birleştirir.
 
 ## Özellikler
+
+- Cam hızlı kontrol paneli: ses, Wi-Fi, görünüm ve ekran/Bluetooth ayarlarına erişim.
 
 - Yüzen, ortalanmış uygulama çubuğu, sistem simgeleri, favoriler, çalışan uygulama noktaları ve simge büyüme animasyonu.
 - Ada dışında tıkladığında otomatik daralma (X11 XInput2; Wayland ortamında odak kaybı).
@@ -27,7 +31,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.4.3_all.deb
+sudo apt install ./nexora_0.5.0_all.deb
 nexora
 ```
 
@@ -57,6 +61,7 @@ nexora show --edge top
 nexora open
 nexora toggle
 nexora console
+nexora quick
 nexora timer --minutes 25
 nexora status
 nexora stop
