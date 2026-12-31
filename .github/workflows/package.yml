@@ -1,4 +1,4 @@
-name: Build Debian package
+name: Test and build Debian package
 on:
   push:
   pull_request:
@@ -7,8 +7,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m py_compile nexora.py
-      - run: ./packaging/build-deb.sh
+      - name: Install native test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pyqt6 python3-gi gir1.2-glib-2.0 desktop-file-utils libx11-6 libxi6
+      - name: Check Python and GNOME extension syntax
+        run: |
+          /usr/bin/python3 -m py_compile nexora.py nexora_settings.py
+          node --check extensions/nexora@predator65.github.io/extension.js
+          desktop-file-validate packaging/nexora.desktop
+      - name: Run isolated headless smoke tests
+        run: /usr/bin/python3 tests/test_smoke.py
+      - name: Build and verify package contents
+        run: |
+          ./packaging/build-deb.sh
+          /usr/bin/python3 tests/check_package.py dist/nexora_*.deb
       - uses: actions/upload-artifact@v4
         with:
           name: nexora-deb

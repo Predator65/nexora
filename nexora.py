@@ -12,12 +12,15 @@ import os
 import sys
 import shutil
 import shlex
+import re
+import threading
+from collections import deque
 import time
 from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.7.0'
+VERSION = '0.8.0'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -320,6 +323,10 @@ class QuickPanel(QtWidgets.QWidget):
         self.wifi_enabled = False
         self.dark = False
         self.quiet = False
+        self.bluetooth_enabled = None
+        self.brightness_value = None
+        self.volume_value = None
+        self._closing = False
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(8, 4, 8, 8)
         self.date = QtWidgets.QLabel(objectName='title')
@@ -327,38 +334,63 @@ class QuickPanel(QtWidgets.QWidget):
         volume = QtWidgets.QFrame(objectName='card')
         row = QtWidgets.QHBoxLayout(volume)
         self.mute = QtWidgets.QPushButton('Ses')
+        self.mute.setEnabled(False)
         self.mute.clicked.connect(lambda: self.run('wpctl', ['set-mute', '@DEFAULT_AUDIO_SINK@', 'toggle'], self.refresh_volume))
         row.addWidget(self.mute)
         self.slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
         self.slider.setRange(0, 100)
         self.slider.sliderReleased.connect(self.set_volume)
-        self.slider.setEnabled(bool(shutil.which('wpctl')))
+        self.slider.actionTriggered.connect(lambda _: QtCore.QTimer.singleShot(0, self._keyboard_volume))
+        self.slider.valueChanged.connect(lambda value: self.level.setText(f'%{value}'))
+        self.slider.setEnabled(False)
         row.addWidget(self.slider, 1)
         self.level = QtWidgets.QLabel('–')
         row.addWidget(self.level)
         layout.addWidget(volume)
+        brightness = QtWidgets.QFrame(objectName='card')
+        brightness_row = QtWidgets.QHBoxLayout(brightness)
+        brightness_label = QtWidgets.QLabel('Parlaklık')
+        brightness_row.addWidget(brightness_label)
+        self.brightness_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+        self.brightness_slider.setRange(1, 100)
+        self.brightness_slider.setEnabled(False)
+        self.brightness_slider.sliderReleased.connect(self.set_brightness)
+        self.brightness_slider.actionTriggered.connect(lambda _: QtCore.QTimer.singleShot(0, self._keyboard_brightness))
+        self.brightness_slider.valueChanged.connect(lambda value: self.brightness_level.setText(f'%{value}'))
+        brightness_row.addWidget(self.brightness_slider, 1)
+        self.brightness_level = QtWidgets.QLabel('–')
+        brightness_row.addWidget(self.brightness_level)
+        layout.addWidget(brightness)
+        self.brightness_card = brightness
+        brightness.setVisible(False)
         tiles = QtWidgets.QGridLayout()
         self.wifi = QtWidgets.QPushButton('Wi-Fi')
         self.wifi.clicked.connect(lambda: self.run('nmcli', ['radio', 'wifi', 'off' if self.wifi_enabled else 'on'], self.refresh_wifi))
-        self.wifi.setEnabled(bool(shutil.which('nmcli')))
+        self.wifi.setEnabled(False)
         self.theme = QtWidgets.QPushButton('Görünüm')
         self.theme.clicked.connect(lambda: self.run('gsettings', ['set', 'org.gnome.desktop.interface', 'color-scheme', 'default' if self.dark else 'prefer-dark'], self.refresh_theme))
-        self.theme.setEnabled(bool(shutil.which('gsettings')))
+        self.theme.setEnabled(False)
         tiles.addWidget(self.wifi, 0, 0)
         tiles.addWidget(self.theme, 0, 1)
-        for col, (label, page) in enumerate([('Ekran', 'display'), ('Bluetooth', 'bluetooth')]):
-            button = QtWidgets.QPushButton(label)
-            button.setEnabled(bool(shutil.which('gnome-control-center')))
-            button.clicked.connect(lambda checked=False, value=page: QtCore.QProcess.startDetached('gnome-control-center', [value]))
-            tiles.addWidget(button, 1, col)
+        self.bluetooth = QtWidgets.QPushButton('Bluetooth · —')
+        self.bluetooth.setEnabled(False)
+        self.bluetooth.clicked.connect(self.toggle_bluetooth)
+        tiles.addWidget(self.bluetooth, 1, 0)
+        display = QtWidgets.QPushButton('Ekran ayarları')
+        display.setEnabled(bool(shutil.which('gnome-control-center')))
+        display.clicked.connect(lambda: QtCore.QProcess.startDetached('gnome-control-center', ['display']))
+        tiles.addWidget(display, 1, 1)
         self.quiet_button = QtWidgets.QPushButton('Bildirimler')
         self.quiet_button.clicked.connect(lambda: self.run('gsettings', ['set', 'org.gnome.desktop.notifications', 'show-banners', 'true' if self.quiet else 'false'], self.refresh_quiet))
+        self.quiet_button.setEnabled(False)
         tiles.addWidget(self.quiet_button, 2, 0, 1, 2)
         layout.addLayout(tiles)
         self.error = QtWidgets.QLabel(objectName='secondary')
         layout.addWidget(self.error)
 
     def run(self, program, args, callback=None):
+        if self._closing:
+            return
         if not shutil.which(program):
             self.error.setText(f'{program} kullanılamıyor')
             return
@@ -383,6 +415,7 @@ class QuickPanel(QtWidgets.QWidget):
         process.start(program, args)
 
     def shutdown(self):
+        self._closing = True
         for process in list(self.processes):
             process.finished.disconnect()
             process.errorOccurred.disconnect()
@@ -398,11 +431,14 @@ class QuickPanel(QtWidgets.QWidget):
         self.refresh_wifi()
         self.refresh_theme()
         self.refresh_quiet()
+        self.refresh_bluetooth()
+        self.refresh_brightness()
 
     def refresh_quiet(self, *_):
         def update(output):
             self.quiet = output == "false"
             self.quiet_button.setText("Rahatsız etmeyin · açık" if self.quiet else "Bildirimler · açık")
+            self.quiet_button.setEnabled(True)
         self.run("gsettings", ["get", "org.gnome.desktop.notifications", "show-banners"], update)
 
     def refresh_volume(self, *_):
@@ -412,25 +448,138 @@ class QuickPanel(QtWidgets.QWidget):
             except (IndexError, ValueError):
                 return
             self.muted = '[MUTED]' in output
-            self.slider.setValue(min(100, value))
+            self.volume_value = min(100, max(0, value))
+            self.slider.setValue(self.volume_value)
             self.level.setText(f'%{value}')
             self.mute.setText('Sessiz' if self.muted else 'Ses açık')
+            self.slider.setEnabled(True)
+            self.mute.setEnabled(True)
         self.run('wpctl', ['get-volume', '@DEFAULT_AUDIO_SINK@'], update)
 
+    def _keyboard_volume(self):
+        if not self.slider.isSliderDown():
+            self.set_volume()
+
     def set_volume(self):
+        if self.slider.value() == self.volume_value:
+            return
+        self.volume_value = self.slider.value()
         self.run('wpctl', ['set-volume', '@DEFAULT_AUDIO_SINK@', f'{self.slider.value()}%'], self.refresh_volume)
 
     def refresh_wifi(self, *_):
         def update(output):
             self.wifi_enabled = output == 'enabled'
             self.wifi.setText('Wi-Fi açık' if self.wifi_enabled else 'Wi-Fi kapalı')
+            self.wifi.setEnabled(True)
         self.run('nmcli', ['radio', 'wifi'], update)
 
     def refresh_theme(self, *_):
         def update(output):
             self.dark = 'prefer-dark' in output
             self.theme.setText('Koyu görünüm' if self.dark else 'Açık görünüm')
+            self.theme.setEnabled(True)
         self.run('gsettings', ['get', 'org.gnome.desktop.interface', 'color-scheme'], update)
+
+    def refresh_bluetooth(self, *_):
+        if not shutil.which('bluetoothctl'):
+            self.bluetooth.setText('Bluetooth kullanılamıyor')
+            return
+        def update(output):
+            match = re.search(r'^\s*Powered:\s*(yes|no)\b', output, re.MULTILINE)
+            self.bluetooth_enabled = None if not match else match.group(1) == 'yes'
+            self.bluetooth.setEnabled(match is not None)
+            self.bluetooth.setText('Bluetooth · açık' if self.bluetooth_enabled else
+                                   'Bluetooth · kapalı' if match else 'Bluetooth kullanılamıyor')
+        self.run('bluetoothctl', ['show'], update)
+
+    def toggle_bluetooth(self):
+        if self.bluetooth_enabled is not None:
+            self.run('bluetoothctl', ['power', 'off' if self.bluetooth_enabled else 'on'], self.refresh_bluetooth)
+
+    def brightness_arguments(self, method):
+        return ['call', '--session', '--dest', 'org.gnome.SettingsDaemon.Power',
+                '--object-path', '/org/gnome/SettingsDaemon/Power',
+                '--method', 'org.freedesktop.DBus.Properties.' + method,
+                'org.gnome.SettingsDaemon.Power.Screen', 'Brightness']
+
+    def refresh_brightness(self, *_):
+        if not shutil.which('gdbus') or not any(Path('/sys/class/backlight').glob('*')):
+            return
+        def update(output):
+            match = re.search(r'<(-?\d+)>', output)
+            if match is None or int(match.group(1)) < 0:
+                return
+            self.brightness_value = min(100, int(match.group(1)))
+            self.brightness_slider.setValue(max(1, self.brightness_value))
+            self.brightness_level.setText(f'%{self.brightness_value}')
+            self.brightness_slider.setEnabled(True)
+            self.brightness_card.show()
+        self.run('gdbus', self.brightness_arguments('Get'), update)
+
+    def _keyboard_brightness(self):
+        if not self.brightness_slider.isSliderDown():
+            self.set_brightness()
+
+    def set_brightness(self):
+        value = self.brightness_slider.value()
+        if value == self.brightness_value:
+            return
+        self.brightness_value = value
+        self.run('gdbus', self.brightness_arguments('Set') + [f'<int32 {value}>'], self.refresh_brightness)
+
+
+class FileSearchSignals(QtCore.QObject):
+    results = QtCore.pyqtSignal(int, object, bool)
+
+
+class FileSearch(QtCore.QRunnable):
+    """Bounded XDG folder search on explicit requests only. No persistent index."""
+    def __init__(self, query, generation, stop_event, roots):
+        super().__init__()
+        self.query = query.casefold()
+        self.generation = generation
+        self.stop_event = stop_event
+        self.roots = roots
+        self.signals = FileSearchSignals()
+
+    def run(self):
+        paths = deque((root, 0) for root in self.roots)
+        matches = []
+        entries = 0
+        deadline = time.monotonic() + 0.75
+        limited = False
+        while paths and not self.stop_event.is_set():
+            if entries >= 6000 or time.monotonic() >= deadline or len(matches) >= 40:
+                limited = True
+                break
+            root, depth = paths.popleft()
+            try:
+                with os.scandir(root) as entries_iter:
+                    for entry in entries_iter:
+                        entries += 1
+                        if self.stop_event.is_set():
+                            return
+                        if entries >= 6000 or time.monotonic() >= deadline or len(matches) >= 40:
+                            limited = True
+                            break
+                        if entry.name.startswith('.'):
+                            continue
+                        try:
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                            if self.query in entry.name.casefold() and (is_dir or entry.is_file(follow_symlinks=False)):
+                                matches.append((entry.path, is_dir))
+                            if is_dir and depth < 5:
+                                paths.append((entry.path, depth + 1))
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+            if limited:
+                break
+        matches.sort(key=lambda result: (not Path(result[0]).name.casefold().startswith(self.query),
+                                         Path(result[0]).name.casefold()))
+        if not self.stop_event.is_set():
+            self.signals.results.emit(self.generation, matches[:18], limited)
 
 
 class SearchPanel(QtWidgets.QWidget):
@@ -442,16 +591,28 @@ class SearchPanel(QtWidgets.QWidget):
         super().__init__(parent)
         self.launched = launched
         self.apps = None
+        self.file_generation = 0
+        self.file_cancel = None
+        self.file_timer = QtCore.QTimer(self, singleShot=True, interval=220)
+        self.file_timer.timeout.connect(self.start_file_search)
+        self.file_pool = QtCore.QThreadPool.globalInstance()
+        QtWidgets.QApplication.instance().aboutToQuit.connect(self.cancel_file_search)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(10, 5, 10, 8)
         self.input = QtWidgets.QLineEdit(placeholderText='Uygulama ara veya hesapla…')
         self.input.setStyleSheet('background: rgba(220,235,255,38); border: 1px solid rgba(230,240,255,65); border-radius: 14px; padding: 13px; font-size: 15px;')
         self.input.textChanged.connect(self.update_results)
         self.input.returnPressed.connect(self.activate)
+        self.input.installEventFilter(self)
         layout.addWidget(self.input)
+        self.hint = QtWidgets.QLabel('Uygulamalar · hesaplama · dosya: <ad>')
+        self.hint.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.hint.setObjectName('secondary')
+        layout.addWidget(self.hint)
         self.results = QtWidgets.QListWidget()
         self.results.setStyleSheet('QListWidget { background: transparent; border: 0; outline: 0; } QListWidget::item { padding: 8px; border-radius: 10px; } QListWidget::item:selected { background: rgba(190,220,255,55); }')
         self.results.itemActivated.connect(lambda _: self.activate())
+        self.results.setIconSize(QtCore.QSize(22, 22))
         layout.addWidget(self.results, 1)
 
     def _calculate(self, value):
@@ -484,10 +645,83 @@ class SearchPanel(QtWidgets.QWidget):
         self.input.clear()
         self.update_results('')
 
+    def eventFilter(self, watched, event):
+        if watched is self.input and event.type() == QtCore.QEvent.Type.KeyPress:
+            key = event.key()
+            if key in (QtCore.Qt.Key.Key_Down, QtCore.Qt.Key.Key_Up,
+                       QtCore.Qt.Key.Key_PageDown, QtCore.Qt.Key.Key_PageUp):
+                count = self.results.count()
+                if count:
+                    offset = {QtCore.Qt.Key.Key_Down: 1, QtCore.Qt.Key.Key_Up: -1,
+                              QtCore.Qt.Key.Key_PageDown: 6, QtCore.Qt.Key.Key_PageUp: -6}[key]
+                    self.results.setCurrentRow(max(0, min(count - 1, self.results.currentRow() + offset)))
+                return True
+            if key == QtCore.Qt.Key.Key_Escape:
+                self.cancel_file_search()
+                self.launched()
+                return True
+        return super().eventFilter(watched, event)
+
+    def hideEvent(self, event):
+        self.cancel_file_search()
+        super().hideEvent(event)
+
+    def cancel_file_search(self):
+        self.file_timer.stop()
+        self.file_generation += 1
+        if self.file_cancel is not None:
+            self.file_cancel.set()
+            self.file_cancel = None
+
+    def start_file_search(self):
+        query = self.input.text().strip().partition(':')[2].strip()
+        locations = (QtCore.QStandardPaths.StandardLocation.DesktopLocation,
+                     QtCore.QStandardPaths.StandardLocation.DocumentsLocation,
+                     QtCore.QStandardPaths.StandardLocation.DownloadLocation,
+                     QtCore.QStandardPaths.StandardLocation.PicturesLocation,
+                     QtCore.QStandardPaths.StandardLocation.MusicLocation,
+                     QtCore.QStandardPaths.StandardLocation.MoviesLocation)
+        roots = set()
+        for location in locations:
+            path = QtCore.QStandardPaths.writableLocation(location)
+            if path and Path(path).is_dir() and Path(path).resolve() != Path.home().resolve():
+                roots.add(str(Path(path).resolve()))
+        self.file_cancel = threading.Event()
+        work = FileSearch(query, self.file_generation, self.file_cancel, sorted(roots))
+        work.signals.results.connect(self.file_results)
+        self.file_pool.start(work)
+
+    @QtCore.pyqtSlot(int, object, bool)
+    def file_results(self, generation, matches, limited):
+        if generation != self.file_generation:
+            return
+        self.results.clear()
+        self.matches = []
+        for path, is_dir in matches:
+            self.matches.append(('file', path))
+            item = QtWidgets.QListWidgetItem(f'{Path(path).name}  ·  {Path(path).parent.name}')
+            item.setToolTip(path)
+            item.setIcon(QtGui.QIcon.fromTheme('folder' if is_dir else 'text-x-generic'))
+            self.results.addItem(item)
+        if self.matches:
+            self.results.setCurrentRow(0)
+        status = f'{len(matches)} sonuç' if matches else 'Dosya bulunamadı'
+        self.hint.setText(status + (' · sınırlı tarama' if limited else '') + ' · Enter ile aç')
+
     def update_results(self, query):
+        self.cancel_file_search()
         self.results.clear()
         self.matches = []
         query = query.strip().casefold()
+        if query.startswith(('dosya:', 'file:')):
+            if len(query.partition(':')[2].strip()) < 2:
+                self.hint.setText('Dosya adından en az iki karakter yaz')
+            else:
+                self.hint.setText('Kişisel klasörlerde aranıyor…')
+                self.file_timer.start()
+            return
+        self.hint.setText('↑ ↓ seç · Enter aç · dosya: <ad>')
+
         result = self._calculate(query)
         if result is not None:
             self.matches.append(('calculation', result))
@@ -513,6 +747,10 @@ class SearchPanel(QtWidgets.QWidget):
         kind, value = self.matches[row]
         if kind == 'calculation':
             QtWidgets.QApplication.clipboard().setText(value)
+            self.hint.setText('Sonuç panoya kopyalandı')
+        elif kind == 'file':
+            if QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(value)):
+                self.launched()
         else:
             try:
                 value.launch([], None)
@@ -664,6 +902,20 @@ class Island(QtWidgets.QWidget):
         calendar_page = QtWidgets.QWidget()
         calendar_layout = QtWidgets.QVBoxLayout(calendar_page)
         self.calendar = QtWidgets.QCalendarWidget(gridVisible=False)
+        self.calendar.setLocale(QtCore.QLocale(QtCore.QLocale.Language.Turkish))
+        self.calendar.setVerticalHeaderFormat(QtWidgets.QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        self.calendar.setStyleSheet('''
+            QCalendarWidget QWidget#qt_calendar_navigationbar { background: rgba(174,205,255,30); border-radius: 12px; }
+            QCalendarWidget QToolButton { color: #eaf2ff; background: transparent; padding: 5px; font-weight: 600; }
+            QCalendarWidget QAbstractItemView { background: transparent; color: #eff4ff; selection-background-color: #547eaf; border: 0; outline: 0; }
+            QCalendarWidget QAbstractItemView:enabled { alternate-background-color: rgba(210,225,255,12); }
+            QCalendarWidget QMenu { background: #263650; }
+            QCalendarWidget QSpinBox { background: transparent; color: white; }
+        ''')
+        self.calendar_summary = QtWidgets.QLabel(objectName='title')
+        self.calendar.selectionChanged.connect(lambda: self.calendar_summary.setText(
+            self.calendar.locale().toString(self.calendar.selectedDate(), 'dddd, d MMMM yyyy')))
+        calendar_layout.addWidget(self.calendar_summary)
         calendar_layout.addWidget(self.calendar)
         back_calendar = QtWidgets.QPushButton('‹  Etkinliklere dön')
         back_calendar.clicked.connect(self.close_console)
@@ -714,7 +966,7 @@ class Island(QtWidgets.QWidget):
     def target_rect(self, expanded):
         area = QtWidgets.QApplication.primaryScreen().availableGeometry()
         width = min(area.width(), (590 if self.console_open else 510 if self.stack.currentIndex() in (3, 4) else 475 if self.stack.currentIndex() == 2 else 465) if expanded else 230)
-        height = min(area.height(), (365 if self.console_open else 395 if self.stack.currentIndex() in (3, 4) else 344 if self.stack.currentIndex() == 2 else 221) if expanded else 37)
+        height = min(area.height(), (365 if self.console_open else 395 if self.stack.currentIndex() in (3, 4) else 420 if self.stack.currentIndex() == 2 else 221) if expanded else 37)
         x = area.x() + (area.width() - width) // 2
         y = area.y() if self.edge == 'top' else area.bottom() - height + 1
         return QtCore.QRect(x, y, width, height)
@@ -858,6 +1110,7 @@ class Island(QtWidgets.QWidget):
         self.expanded = True
         self.stack.setCurrentIndex(4)
         self.calendar.setSelectedDate(QtCore.QDate.currentDate())
+        self.calendar_summary.setText(self.calendar.locale().toString(self.calendar.selectedDate(), 'dddd, d MMMM yyyy'))
         self.transition()
         self.show()
 
@@ -964,6 +1217,7 @@ class Island(QtWidgets.QWidget):
         motion = menu.addAction('Azaltılmış hareket', self.toggle_motion)
         motion.setCheckable(True)
         motion.setChecked(self.reduced_motion)
+        menu.addAction('Görünüm ayarları', launch_settings)
         menu.addAction('Konsol', self.open_console)
         menu.addSeparator()
         menu.addAction('Çıkış', QtWidgets.QApplication.instance().quit)
@@ -991,6 +1245,10 @@ class Island(QtWidgets.QWidget):
                 'timer_seconds': self.seconds_remaining(), 'battery': self.power}
 
 
+def launch_settings():
+    QtCore.QProcess.startDetached(sys.executable, [str(Path(__file__).with_name('nexora_settings.py'))])
+
+
 def command(island, request):
     action = request.get('command')
     if request.get('edge') in ('top', 'bottom'):
@@ -1011,6 +1269,8 @@ def command(island, request):
         island.open_search()
     elif action == 'calendar':
         island.open_calendar()
+    elif action == 'settings':
+        launch_settings()
     elif action == 'timer':
         minutes = int(request['minutes'])
         if not 1 <= minutes <= 1440:
@@ -1053,7 +1313,7 @@ def send_request(request):
 
 def main():
     parser = argparse.ArgumentParser(description='Nexora — Linux etkinlik adası')
-    parser.add_argument('command', nargs='?', default='show', choices=['show', 'open', 'toggle', 'console', 'quick', 'search', 'calendar', 'timer', 'stop', 'status', 'quit'])
+    parser.add_argument('command', nargs='?', default='show', choices=['show', 'open', 'toggle', 'console', 'quick', 'search', 'calendar', 'settings', 'timer', 'stop', 'status', 'quit'])
     parser.add_argument('--minutes', type=int, default=25)
     parser.add_argument('--edge', choices=['top', 'bottom'])
     parser.add_argument('--version', action='version', version=VERSION)

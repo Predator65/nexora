@@ -12,9 +12,15 @@
 
 ![Hızlı kontrol paneli](docs/quick.png)
 
+![Görünüm ayarları](docs/settings.png)
+
 Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya alt kenarında bulunan tek bir kompakt kapsülde birleştirir.
 
 ## Özellikler
+
+- Uygulama sağ tık menüsü, açık pencereler, favori yönetimi, favori sırasını sürükleyerek değiştirme.
+- Dosya araması (`dosya: ad`), klavye gezinimi, desteklenen donanımlarda Bluetooth ve parlaklık kontrolü.
+- Canlı görünüm ayarları: simge boyutu, büyütme, optik kırılma ve animasyon tercihleri; dört hazır profil, JSON içe/dışa aktarımı.
 
 - Hızlı uygulama arama, basit hesap makinesi, takvim ve rahatsız etmeyin kontrolü.
 
@@ -41,14 +47,14 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.7.0_all.deb
+sudo apt install ./nexora_0.8.0_all.deb
 nexora
 ```
 
 Kaynak koddan çalıştırmak için:
 
 ```sh
-sudo apt install python3-pyqt6 libnotify-bin
+sudo apt install python3-pyqt6 python3-gi gir1.2-glib-2.0 libnotify-bin
 python3 nexora.py
 ```
 
@@ -74,6 +80,7 @@ nexora console
 nexora quick
 nexora search
 nexora calendar
+nexora settings
 nexora timer --minutes 25
 nexora status
 nexora stop

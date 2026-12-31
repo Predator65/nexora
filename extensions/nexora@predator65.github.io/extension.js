@@ -5,6 +5,7 @@ const { Clutter, Gio, GLib, GObject, GnomeDesktop, Meta, NM, Shell, St } = impor
 const Volume = imports.ui.status.volume;
 const Main = imports.ui.main;
 const AppFavorites = imports.ui.appFavorites;
+const DND = imports.ui.dnd;
 const PanelMenu = imports.ui.panelMenu;
 const PopupMenu = imports.ui.popupMenu;
 const ExtensionUtils = imports.misc.extensionUtils;
@@ -196,7 +197,9 @@ class NexoraStatus {
         this.menu.addAction('Hızlı arama', () => this._run(['search']));
         this.menu.addAction('Tüm uygulamalar', () => Main.overview.showApps());
         this.menu.addAction('Takvim', () => this._run(['calendar']));
+        this.menu.addAction('Nexora ayarları', () => this._run(['settings']));
         this.menu.addAction('Pencereleri göster', () => Main.overview.show());
+        this.menu.addAction('Ekran görüntüsü', () => Main.screenshotUI?.open());
         this.menu.addAction('Dinamik ada', () => this._run(['open']));
         this.menu.addAction('Konsol', () => this._run(['console']));
         this.menu.addAction('25 dakika odaklan', () => this._run(['timer', '--minutes', '25']));
@@ -239,7 +242,7 @@ class NexoraStatus {
 
     _networkChanged() {
         for (const [object, signal] of this._networkSignals)
-            object.disconnect(signal);
+            GObject.signal_handler_disconnect(object, signal);
         this._networkSignals = [];
         const connection = this._network.get_primary_connection();
         const type = connection?.get_connection_type();
@@ -284,11 +287,16 @@ class NexoraStatus {
 
     destroy() {
         this._disposed = true;
-        this.menu.close();
-        this._menuManager.removeMenu(this.menu);
-        this.menu.destroy();
+        this.menu.close(0);
+        this.menu.actor.hide();
+        const menu = this.menu;
+        this._menuManager.removeMenu(menu);
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
+            menu.destroy();
+            return GLib.SOURCE_REMOVE;
+        });
         for (const [object, signal] of [...this._signals, ...this._sinkSignals, ...this._networkSignals])
-            object.disconnect(signal);
+            GObject.signal_handler_disconnect(object, signal);
         this.actor.destroy();
     }
 }
@@ -437,10 +445,20 @@ class NexoraDock {
         this._tiles = [];
         this._appDots = new Map();
         this._signature = null;
+        this._disposed = false;
+        this._dragging = false;
+        this._dragDropIdle = 0;
+        this._tooltipTimer = 0;
+        this._appMenu = null;
+        this._menuManager = Main.panel.menuManager;
+        this._appearance = this._loadAppearance();
         this._status = new NexoraStatus(run, restorePanel);
         this.actor = new St.Widget({ layout_manager: new Clutter.BinLayout(), reactive: true });
-        this._lens = new RefractionSurface();
-        this.actor.add_child(this._lens.actor);
+        this._lens = null;
+        if (this._appearance.refraction) {
+            this._lens = new RefractionSurface();
+            this.actor.add_child(this._lens.actor);
+        }
         this._glass = new St.Widget({ style_class: 'nexora-floating-dock', x_expand: true, y_expand: true });
         this._row = new St.BoxLayout({ style_class: 'nexora-dock-row', reactive: true });
         this.actor.add_child(this._glass);
@@ -453,13 +471,17 @@ class NexoraDock {
             return Clutter.EVENT_PROPAGATE;
         });
         this.actor.set_pivot_point(0.5, 1);
+        this._tooltip = new St.Label({ style_class: 'nexora-dock-tooltip', reactive: false });
+        Main.uiGroup.add_child(this._tooltip);
+        this._tooltip.hide();
+        this._watchAppearance();
         Main.layoutManager.addChrome(this.actor, { affectsStruts: false, trackFullscreen: true });
         this._connect(this._favorites, 'changed', () => this._queueRebuild());
         this._connect(this._appSystem, 'app-state-changed', () => this._queueRebuild());
         this._connect(this._appSystem, 'installed-changed', () => this._queueRebuild());
         this._connect(Main.layoutManager, 'monitors-changed', () => this._queueRebuild());
         this._connect(global.display, 'workareas-changed', () => this._position());
-        this._connect(Main.overview, 'showing', () => this._animateOut());
+        this._connect(Main.overview, 'showing', () => { this._hideTooltip(); this._closeAppMenu(); this._animateOut(); });
         this._connect(Main.overview, 'hidden', () => this._animateIn());
         this._rebuild();
         this._animateIn();
@@ -469,8 +491,67 @@ class NexoraDock {
         this._connections.push([object, object.connect(signal, callback)]);
     }
 
+    _loadAppearance() {
+        try {
+            const file = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_config_dir(), 'Nexora', 'appearance.json']));
+            const [ok, raw] = file.load_contents(null);
+            if (ok) {
+                const config = JSON.parse(imports.byteArray.toString(raw));
+                return {
+                    iconSize: typeof config.iconSize === 'number' && Number.isFinite(config.iconSize) ? Math.round(Math.max(32, Math.min(56, config.iconSize))) : null,
+                    magnification: typeof config.magnification === 'number' && Number.isFinite(config.magnification) ? Math.max(1, Math.min(1.45, config.magnification)) : 1.30,
+                    refraction: config.refraction !== false,
+                    animations: config.animations !== false,
+                };
+            }
+        } catch (_) { /* Defaults also cover the first run. */ }
+        return { iconSize: null, magnification: 1.30, refraction: true, animations: true };
+    }
+
+    _watchAppearance() {
+        const path = GLib.build_filenamev([GLib.get_user_config_dir(), 'Nexora']);
+        GLib.mkdir_with_parents(path, 0o700);
+        try {
+            const directory = Gio.File.new_for_path(path);
+            this._appearanceMonitor = directory.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
+            this._appearanceMonitor.connect('changed', (_, file, otherFile) => {
+                if (file?.get_basename() !== 'appearance.json' && otherFile?.get_basename() !== 'appearance.json')
+                    return;
+                this._applyAppearance();
+            });
+        } catch (error) {
+            log(`Nexora: appearance monitor unavailable: ${error.message}`);
+        }
+    }
+
+    _applyAppearance() {
+        const previous = this._appearance;
+        this._appearance = this._loadAppearance();
+        if (previous.refraction !== this._appearance.refraction) {
+            if (this._appearance.refraction) {
+                this._lens = new RefractionSurface();
+                this.actor.insert_child_below(this._lens.actor, this._glass);
+            } else {
+                this._lens?.destroy();
+                this._lens = null;
+            }
+            this._position();
+        }
+        if (previous.animations !== this._appearance.animations || previous.magnification !== this._appearance.magnification) {
+            for (const tile of this._tiles)
+                tile.target = null;
+            this._magnify(null);
+        }
+        if (previous.iconSize !== this._appearance.iconSize)
+            this._queueRebuild();
+    }
+
+    _animationsEnabled() {
+        return this._appearance.animations && St.Settings.get().enable_animations;
+    }
+
     _queueRebuild() {
-        if (this._idle)
+        if (this._dragging || this._idle)
             return;
         this._idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._idle = 0;
@@ -479,7 +560,7 @@ class NexoraDock {
         });
     }
 
-    _button(icon, label, action, running = false) {
+    _button(icon, label, action, running = false, app = null) {
         const box = new St.BoxLayout({ vertical: true, style_class: 'nexora-dock-tile' });
         const iconHolder = new St.Bin({ child: icon, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER });
         iconHolder.set_pivot_point(0.5, 1.0);
@@ -487,10 +568,13 @@ class NexoraDock {
         const dot = new St.Widget({ style_class: running ? 'nexora-dock-dot active' : 'nexora-dock-dot', x_align: Clutter.ActorAlign.CENTER });
         box.add_child(dot);
         const button = new St.Button({ child: box, style_class: 'nexora-dock-button', accessible_name: label, can_focus: true, track_hover: true });
-        const tile = { button, iconHolder, dot, target: null };
+        const tile = { button, iconHolder, dot, app, target: null };
         this._tiles.push(tile);
         button.connect('clicked', () => {
-            if (St.Settings.get().enable_animations) {
+            if (this._dragging)
+                return;
+            this._hideTooltip();
+            if (this._animationsEnabled()) {
                 tile.target = null;
                 iconHolder.remove_all_transitions();
                 iconHolder.ease({ translation_y: -15, scale_x: 1.24, scale_y: 1.24,
@@ -502,15 +586,167 @@ class NexoraDock {
             }
             action();
         });
-        button.connect('notify::hover', () => this._magnify(button.hover ? tile : null));
+        button.connect('notify::hover', () => {
+            if (this._dragging)
+                return;
+            this._magnify(button.hover ? tile : null);
+            if (button.hover)
+                this._showTooltip(button, label);
+            else
+                this._hideTooltip();
+        });
+        if (app) {
+            button.connect('button-press-event', (_, event) => {
+                if (event.get_button() !== 3)
+                    return Clutter.EVENT_PROPAGATE;
+                this._showAppMenu(button, app);
+                return Clutter.EVENT_STOP;
+            });
+            this._makeDraggable(tile, icon);
+        }
         return button;
+    }
+
+    _showTooltip(button, label) {
+        this._hideTooltip();
+        if (this._appMenu?.isOpen || this._status.menu.isOpen)
+            return;
+        this._tooltipTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
+            this._tooltipTimer = 0;
+            if (this._disposed || !button.hover || this._dragging || !button.mapped)
+                return GLib.SOURCE_REMOVE;
+            this._tooltip.set_text(label);
+            const [x, y] = button.get_transformed_position();
+            const [width] = button.get_transformed_size();
+            const [, tipWidth] = this._tooltip.get_preferred_width(-1);
+            const [, tipHeight] = this._tooltip.get_preferred_height(tipWidth);
+            const monitor = Main.layoutManager.primaryMonitor;
+            if (!monitor)
+                return GLib.SOURCE_REMOVE;
+            this._tooltip.set_position(Math.round(Math.max(monitor.x + 5, Math.min(x + (width - tipWidth) / 2, monitor.x + monitor.width - tipWidth - 5))), Math.round(y - tipHeight - 15));
+            this._tooltip.show();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _hideTooltip() {
+        if (this._tooltipTimer) {
+            GLib.source_remove(this._tooltipTimer);
+            this._tooltipTimer = 0;
+        }
+        this._tooltip?.hide();
+    }
+
+    _closeAppMenu() {
+        if (!this._appMenu)
+            return;
+        const menu = this._appMenu;
+        this._appMenu = null;
+        menu.close(0);
+        menu.actor.hide();
+        this._menuManager.removeMenu(menu);
+        // Allow a queued compositor allocation to finish before disposing the pointer.
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
+            menu.destroy();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _showAppMenu(button, app) {
+        this._hideTooltip();
+        this._closeAppMenu();
+        const menu = new PopupMenu.PopupMenu(button, 0.5, St.Side.BOTTOM);
+        menu.actor.add_style_class_name('nexora-native-menu');
+        Main.uiGroup.add_child(menu.actor);
+        menu.actor.hide();
+        this._menuManager.addMenu(menu);
+        this._appMenu = menu;
+        const title = new PopupMenu.PopupBaseMenuItem({ reactive: false, can_focus: false });
+        title.add_child(new St.Label({ text: app.get_name(), style_class: 'nexora-app-menu-title' }));
+        menu.addMenuItem(title);
+        const windows = app.get_windows().filter(window => !window.skip_taskbar);
+        if (windows.length) {
+            menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Açık pencereler'));
+            for (const window of windows) {
+                const name = window.get_title() || app.get_name();
+                menu.addAction(name.length > 56 ? `${name.slice(0, 53)}…` : name,
+                    () => Main.activateWindow(window));
+            }
+        }
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        if (app.can_open_new_window())
+            menu.addAction('Yeni pencere', () => app.open_new_window(-1));
+        else if (!windows.length)
+            menu.addAction('Aç', () => app.activate());
+        const appId = app.get_id();
+        if (app.app_info && global.settings.is_writable('favorite-apps')) {
+            const favorite = this._favorites.isFavorite(appId);
+            menu.addAction(favorite ? 'Favorilerden kaldır' : 'Favorilere ekle', () => {
+                if (this._favorites.isFavorite(appId))
+                    this._favorites.removeFavorite(appId);
+                else
+                    this._favorites.addFavorite(appId);
+            });
+        }
+        menu.open();
+    }
+
+    _makeDraggable(tile, icon) {
+        const appId = tile.app.get_id();
+        // Only reorder applications already pinned to the user's favorites.
+        // We use a drag clone, so cancel/drop never reparent the real icon.
+        if (!this._favorites.isFavorite(appId) || !global.settings.is_writable('favorite-apps'))
+            return;
+        tile.button._delegate = {
+            dock: this,
+            appId,
+            getDragActor: () => tile.app.create_icon_texture(Math.max(32, icon.width || 43)),
+            getDragActorSource: () => icon,
+            handleDragOver: source => source?.dock === this && source.appId !== appId && this._favorites.isFavorite(source.appId)
+                ? DND.DragMotionResult.MOVE_DROP : DND.DragMotionResult.CONTINUE,
+            acceptDrop: (source, _, x) => {
+                if (source?.dock !== this || source.appId === appId || !global.settings.is_writable('favorite-apps'))
+                    return false;
+                const ids = global.settings.get_strv('favorite-apps');
+                if (!ids.includes(source.appId) || !ids.includes(appId))
+                    return false;
+                const after = x > tile.button.width / 2;
+                const reordered = ids.filter(id => id !== source.appId);
+                reordered.splice(reordered.indexOf(appId) + (after ? 1 : 0), 0, source.appId);
+                if (reordered.every((id, index) => id === ids[index]))
+                    return true;
+                this._dragDropIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    this._dragDropIdle = 0;
+                    if (!this._disposed && global.settings.is_writable('favorite-apps') &&
+                        global.settings.get_strv('favorite-apps').join('\n') === ids.join('\n'))
+                        global.settings.set_strv('favorite-apps', reordered);
+                    this._queueRebuild();
+                    return GLib.SOURCE_REMOVE;
+                });
+                return true;
+            },
+        };
+        const draggable = DND.makeDraggable(tile.button, { dragActorOpacity: 210, dragActorMaxSize: 60 });
+        draggable.connect('drag-begin', () => {
+            this._dragging = true;
+            this._hideTooltip();
+            this._closeAppMenu();
+            this._magnify(null);
+            tile.button.add_style_pseudo_class('dragging');
+        });
+        draggable.connect('drag-end', () => {
+            this._dragging = false;
+            if (!this._disposed && this._tiles.includes(tile))
+                tile.button.remove_style_pseudo_class('dragging');
+            this._queueRebuild();
+        });
     }
 
     _magnify(activeTile) {
         const activeIndex = this._tiles.indexOf(activeTile);
         this._tiles.forEach((tile, index) => {
             const distance = activeIndex < 0 ? Infinity : Math.abs(index - activeIndex);
-            const scale = distance === 0 ? 1.30 : distance === 1 ? 1.12 : 1;
+            const scale = distance === 0 ? this._appearance.magnification : distance === 1 ? 1 + (this._appearance.magnification - 1) * 0.4 : 1;
             const y = distance === 0 ? -9 : distance === 1 ? -3 : 0;
             const x = distance === 1 ? Math.sign(index - activeIndex) * 3 : 0;
             const holder = tile.iconHolder;
@@ -519,7 +755,7 @@ class NexoraDock {
                 return;
             tile.target = target;
             holder.remove_all_transitions();
-            if (St.Settings.get().enable_animations) {
+            if (this._animationsEnabled()) {
                 holder.ease({ scale_x: scale, scale_y: scale, translation_x: x, translation_y: y,
                     duration: 230, mode: Clutter.AnimationMode.EASE_OUT_CUBIC });
             } else {
@@ -534,7 +770,7 @@ class NexoraDock {
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor)
             return;
-        const iconSize = monitor.width < 800 ? 35 : 43;
+        const iconSize = this._appearance.iconSize ?? (monitor.width < 800 ? 35 : 43);
         const maximum = Math.max(3, Math.min(13, Math.floor((monitor.width - 285) / (iconSize + 17)) - 1));
         const apps = [];
         const included = new Set();
@@ -555,6 +791,8 @@ class NexoraDock {
             return;
         }
         this._signature = signature;
+        this._hideTooltip();
+        this._closeAppMenu();
         this._tiles = [];
         this._appDots.clear();
         if (this._status.actor.get_parent() === this._row)
@@ -564,7 +802,7 @@ class NexoraDock {
         this._row.add_child(this._button(overviewIcon, 'Hızlı arama', () => this._run(['search'])));
         for (const app of apps) {
             const running = app.get_state() !== Shell.AppState.STOPPED;
-            this._row.add_child(this._button(app.create_icon_texture(iconSize), app.get_name(), () => app.activate(), running));
+            this._row.add_child(this._button(app.create_icon_texture(iconSize), app.get_name(), () => app.activate(), running, app));
             this._appDots.set(app.get_id(), this._tiles[this._tiles.length - 1].dot);
         }
         this._row.add_child(new St.Widget({ style_class: 'nexora-dock-separator', y_expand: true }));
@@ -580,17 +818,17 @@ class NexoraDock {
         const [, width] = this._row.get_preferred_width(-1);
         const [, height] = this._row.get_preferred_height(width);
         this.actor.set_size(width, height);
-        this._lens.actor.set_size(width, height);
+        this._lens?.actor.set_size(width, height);
         const x = Math.round(area.x + (area.width - width) / 2);
         const y = Math.round(area.y + area.height - height - 12);
         this.actor.set_position(x, y);
-        this._lens.align(x, y);
+        this._lens?.align(x, y);
     }
 
     _animateIn() {
         this.actor.remove_all_transitions();
         this.actor.show();
-        if (!St.Settings.get().enable_animations) {
+        if (!this._animationsEnabled()) {
             this.actor.opacity = 255;
             this.actor.translation_y = 0;
             this.actor.set_scale(1, 1);
@@ -605,7 +843,7 @@ class NexoraDock {
 
     _animateOut() {
         this.actor.remove_all_transitions();
-        if (!St.Settings.get().enable_animations) {
+        if (!this._animationsEnabled()) {
             this.actor.hide();
             return;
         }
@@ -615,13 +853,20 @@ class NexoraDock {
     }
 
     destroy() {
+        this._disposed = true;
+        this._hideTooltip();
+        this._tooltip.destroy();
+        this._closeAppMenu();
+        this._appearanceMonitor?.cancel();
+        if (this._dragDropIdle)
+            GLib.source_remove(this._dragDropIdle);
         if (this._idle)
             GLib.source_remove(this._idle);
         for (const [object, signal] of this._connections)
             object.disconnect(signal);
         Main.layoutManager.removeChrome(this.actor);
         this._status.destroy();
-        this._lens.destroy();
+        this._lens?.destroy();
         this.actor.destroy();
         this._nativeDock.destroy();
     }
@@ -879,6 +1124,7 @@ function enable() {
     Main.panel.addToStatusArea('nexora', indicator, 0, 'right');
     indicator._setPanelGlass(true);
     indicator._setDock(true);
+    indicator._run(['show']);
 }
 
 function disable() {

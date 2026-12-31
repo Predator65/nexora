@@ -6,7 +6,7 @@ root=$(mktemp -d)
 chmod 755 "$root"
 trap 'rm -rf "$root"' EXIT HUP INT TERM
 install -d "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/nexora" "$root/usr/share/applications" "$root/usr/share/icons/hicolor/128x128/apps" "$root/usr/share/doc/nexora" dist
-install -m 644 nexora.py "$root/usr/share/nexora/nexora.py"
+install -m 644 nexora.py nexora_settings.py "$root/usr/share/nexora/"
 printf '%s\n' '#!/bin/sh' 'exec /usr/bin/python3 /usr/share/nexora/nexora.py "$@"' > "$root/usr/bin/nexora"
 chmod 755 "$root/usr/bin/nexora"
 install -m 644 packaging/nexora.desktop "$root/usr/share/applications/nexora.desktop"

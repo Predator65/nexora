@@ -72,3 +72,15 @@
     margin: 1px 2px;
 }
 .nexora-dock-row .nexora-status-surface:hover { background-color: rgba(232, 245, 255, 0.13); }
+
+.nexora-dock-tooltip {
+    background-color: rgba(21, 31, 51, 0.88);
+    color: #f5f7fd;
+    border: 1px solid rgba(230, 242, 255, 0.40);
+    border-radius: 11px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 11px;
+}
+.nexora-app-menu-title { font-size: 14px; font-weight: bold; color: #f0f6ff; }
+.nexora-dock-button:dragging { opacity: 0.45; }
