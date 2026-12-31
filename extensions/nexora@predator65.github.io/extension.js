@@ -450,10 +450,16 @@ class NexoraDock {
         this._dragDropIdle = 0;
         this._tooltipTimer = 0;
         this._appMenu = null;
+        this._focusedWindow = null;
+        this._windowSignals = [];
+        this._revealTimer = 0;
+        this._hideTimer = 0;
+        this._revealedForWindow = false;
+        this._overview = false;
         this._menuManager = Main.panel.menuManager;
         this._appearance = this._loadAppearance();
         this._status = new NexoraStatus(run, restorePanel);
-        this.actor = new St.Widget({ layout_manager: new Clutter.BinLayout(), reactive: true });
+        this.actor = new St.Widget({ layout_manager: new Clutter.BinLayout(), reactive: true, track_hover: true });
         this._lens = null;
         if (this._appearance.refraction) {
             this._lens = new RefractionSurface();
@@ -475,20 +481,144 @@ class NexoraDock {
         Main.uiGroup.add_child(this._tooltip);
         this._tooltip.hide();
         this._watchAppearance();
-        Main.layoutManager.addChrome(this.actor, { affectsStruts: false, trackFullscreen: true });
+        Main.layoutManager.addChrome(this.actor, { affectsStruts: false, trackFullscreen: false });
+        this._revealEdge = new St.Widget({ reactive: true, track_hover: true, visible: false });
+        Main.layoutManager.addChrome(this._revealEdge, { affectsStruts: false, trackFullscreen: false });
+        this._connect(this._revealEdge, 'notify::hover', () => {
+            if (this._revealEdge.hover)
+                this._scheduleReveal();
+            else {
+                this._cancelReveal();
+                this._scheduleHide();
+            }
+        });
+        this._connect(this.actor, 'notify::hover', () => {
+            if (this.actor.hover)
+                this._cancelHide();
+            else
+                this._scheduleHide();
+        });
+        this._connect(global.display, 'notify::focus-window', () => this._watchFocusedWindow());
+        this._connect(global.display, 'in-fullscreen-changed', () => this._syncVisibility());
+        this._connect(this._status.menu, 'open-state-changed', (_, open) => { if (!open) this._scheduleHide(); });
         this._connect(this._favorites, 'changed', () => this._queueRebuild());
         this._connect(this._appSystem, 'app-state-changed', () => this._queueRebuild());
         this._connect(this._appSystem, 'installed-changed', () => this._queueRebuild());
         this._connect(Main.layoutManager, 'monitors-changed', () => this._queueRebuild());
         this._connect(global.display, 'workareas-changed', () => this._position());
-        this._connect(Main.overview, 'showing', () => { this._hideTooltip(); this._closeAppMenu(); this._animateOut(); });
-        this._connect(Main.overview, 'hidden', () => this._animateIn());
+        this._connect(Main.overview, 'showing', () => { this._overview = true; this._syncVisibility(); });
+        this._connect(Main.overview, 'hidden', () => { this._overview = false; this._syncVisibility(); });
         this._rebuild();
-        this._animateIn();
+        this._watchFocusedWindow();
     }
 
     _connect(object, signal, callback) {
         this._connections.push([object, object.connect(signal, callback)]);
+    }
+
+    _watchFocusedWindow() {
+        for (const [window, signal] of this._windowSignals)
+            window.disconnect(signal);
+        this._windowSignals = [];
+        this._focusedWindow = global.display.focus_window;
+        this._revealedForWindow = false;
+        const window = this._focusedWindow;
+        if (window) {
+            for (const event of ['position-changed', 'size-changed', 'notify::minimized', 'notify::fullscreen'])
+                this._windowSignals.push([window, window.connect(event, () => this._syncVisibility())]);
+            this._windowSignals.push([window, window.connect('unmanaged', () => {
+                for (const [watched, signal] of this._windowSignals)
+                    watched.disconnect(signal);
+                this._windowSignals = [];
+                this._focusedWindow = null;
+                this._syncVisibility();
+            })]);
+        }
+        this._syncVisibility();
+    }
+
+    _overlapsFocusedWindow() {
+        const window = this._focusedWindow;
+        if (!window || window.minimized || !this._dockRect)
+            return false;
+        if ([Meta.WindowType.DESKTOP, Meta.WindowType.DOCK].includes(window.get_window_type()))
+            return false;
+        const frame = window.get_frame_rect();
+        const dock = this._dockRect;
+        return frame.x < dock.x + dock.width && frame.x + frame.width > dock.x &&
+            frame.y < dock.y + dock.height && frame.y + frame.height > dock.y;
+    }
+
+    _cancelReveal() {
+        if (this._revealTimer) {
+            GLib.source_remove(this._revealTimer);
+            this._revealTimer = 0;
+        }
+    }
+
+    _cancelHide() {
+        if (this._hideTimer) {
+            GLib.source_remove(this._hideTimer);
+            this._hideTimer = 0;
+        }
+    }
+
+    _scheduleReveal() {
+        this._cancelHide();
+        if (this._revealTimer || !this._revealEdge.visible)
+            return;
+        this._revealTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 180, () => {
+            this._revealTimer = 0;
+            if (!this._disposed && this._revealEdge.hover && this._revealEdge.visible) {
+                this._revealedForWindow = true;
+                this._syncVisibility();
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _scheduleHide() {
+        if (this._hideTimer || !this._revealedForWindow)
+            return;
+        this._hideTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 450, () => {
+            this._hideTimer = 0;
+            if (!this._disposed && !this.actor.hover && !this._revealEdge.hover &&
+                !this._dragging && !this._appMenu?.isOpen && !this._status.menu.isOpen) {
+                this._revealedForWindow = false;
+                this._syncVisibility();
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _syncVisibility() {
+        if (this._disposed || !this._revealEdge || !this._dockRect)
+            return;
+        const monitor = Main.layoutManager.primaryMonitor;
+        const suppressed = this._overview || monitor?.inFullscreen;
+        const overlap = this._overlapsFocusedWindow();
+        const keepOpen = this._revealedForWindow || this._dragging || this._appMenu?.isOpen || this._status.menu.isOpen;
+        if (suppressed || (overlap && !keepOpen)) {
+            this._cancelHide();
+            this._hideTooltip();
+            if (suppressed) {
+                this._cancelReveal();
+                this._revealedForWindow = false;
+                this._closeAppMenu();
+                this._status.menu.close(0);
+            }
+            // Hide immediately so the focused application's controls receive clicks.
+            this.actor.remove_all_transitions();
+            this.actor.hide();
+        } else if (!this.actor.visible) {
+            this._animateIn();
+        }
+        this._revealEdge.visible = !suppressed && overlap;
+        if (!overlap) {
+            this._cancelReveal();
+            this._cancelHide();
+            this._revealedForWindow = false;
+        }
     }
 
     _loadAppearance() {
@@ -661,6 +791,7 @@ class NexoraDock {
         menu.actor.hide();
         this._menuManager.addMenu(menu);
         this._appMenu = menu;
+        menu.connect('open-state-changed', (_, open) => { if (!open) this._scheduleHide(); });
         const title = new PopupMenu.PopupBaseMenuItem({ reactive: false, can_focus: false });
         title.add_child(new St.Label({ text: app.get_name(), style_class: 'nexora-app-menu-title' }));
         menu.addMenuItem(title);
@@ -823,6 +954,12 @@ class NexoraDock {
         const y = Math.round(area.y + area.height - height - 12);
         this.actor.set_position(x, y);
         this._lens?.align(x, y);
+        this._dockRect = { x, y, width, height };
+        if (this._revealEdge) {
+            this._revealEdge.set_position(x, monitor.y + monitor.height - 2);
+            this._revealEdge.set_size(width, 2);
+            this._syncVisibility();
+        }
     }
 
     _animateIn() {
@@ -854,6 +991,11 @@ class NexoraDock {
 
     destroy() {
         this._disposed = true;
+        this._cancelReveal();
+        this._cancelHide();
+        for (const [window, signal] of this._windowSignals)
+            window.disconnect(signal);
+        this._windowSignals = [];
         this._hideTooltip();
         this._tooltip.destroy();
         this._closeAppMenu();
@@ -864,6 +1006,8 @@ class NexoraDock {
             GLib.source_remove(this._idle);
         for (const [object, signal] of this._connections)
             object.disconnect(signal);
+        Main.layoutManager.removeChrome(this._revealEdge);
+        this._revealEdge.destroy();
         Main.layoutManager.removeChrome(this.actor);
         this._status.destroy();
         this._lens?.destroy();

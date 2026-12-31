@@ -18,6 +18,8 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 
 ## Özellikler
 
+- Akıllı otomatik gizleme: etkin pencere dock alanıyla çakıştığında dock gizlenir, ekranın alt kenarına imleç getirildiğinde tekrar görünür. Tam ekran uygulamalarda görünmez.
+
 - Uygulama sağ tık menüsü, açık pencereler, favori yönetimi, favori sırasını sürükleyerek değiştirme.
 - Dosya araması (`dosya: ad`), klavye gezinimi, desteklenen donanımlarda Bluetooth ve parlaklık kontrolü.
 - Canlı görünüm ayarları: simge boyutu, büyütme, optik kırılma ve animasyon tercihleri; dört hazır profil, JSON içe/dışa aktarımı.
@@ -47,7 +49,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.8.0_all.deb
+sudo apt install ./nexora_0.8.1_all.deb
 nexora
 ```
 
