@@ -34,12 +34,12 @@
     background-gradient-start: rgba(229, 244, 255, 0.19);
     background-gradient-end: rgba(64, 90, 145, 0.11);
     border: 1px solid rgba(239, 247, 255, 0.59);
-    border-radius: 23px;
+    border-radius: 22px;
     border-top: 1px solid rgba(255, 255, 255, 0.80);
     border-bottom: 1px solid rgba(231, 241, 255, 0.25);
     box-shadow: 0 7px 24px rgba(0, 0, 0, 0.21);
 }
-.nexora-dock-row { padding: 8px 11px 6px; spacing: 6px; }
+.nexora-dock-row { padding: 8px 14px 6px; spacing: 7px; }
 .nexora-dock-button { border-radius: 12px; padding: 4px 4px 1px; }
 .nexora-dock-button:hover, .nexora-dock-button:focus { background-color: rgba(240, 249, 255, 0.13); }
 .nexora-dock-tile { spacing: 4px; min-width: 45px; }
@@ -47,3 +47,28 @@
 .nexora-dock-dot.active { background-color: #e0efff; }
 .nexora-dock-separator { width: 1px; margin: 3px 5px 3px; background-color: rgba(231, 241, 255, 0.27); }
 .nexora-dock-grid, .nexora-dock-brand { color: #d9edff; padding: 2px; }
+
+.nexora-status-surface {
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(220, 237, 255, 0.17);
+    background-gradient-end: rgba(31, 46, 75, 0.22);
+    border: 1px solid rgba(237, 246, 255, 0.40);
+    border-radius: 17px;
+    padding: 5px 12px;
+    color: #f2f6ff;
+}
+.nexora-status-surface:hover, .nexora-status-surface:focus { background-color: rgba(181, 215, 255, 0.21); }
+.nexora-status-row { spacing: 10px; }
+.nexora-status-icon { icon-size: 15px; color: #edf4ff; }
+.nexora-status-clock { font-size: 12px; font-weight: 600; }
+.nexora-status-divider { width: 1px; background-color: rgba(240, 246, 255, 0.25); margin: 3px 0; }
+
+.nexora-dock-row .nexora-status-surface {
+    background-color: transparent;
+    background-gradient-direction: none;
+    border: 0;
+    border-radius: 13px;
+    padding: 6px 8px;
+    margin: 1px 2px;
+}
+.nexora-dock-row .nexora-status-surface:hover { background-color: rgba(232, 245, 255, 0.13); }

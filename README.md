@@ -6,6 +6,8 @@
 
 ![Yüzen uygulama çubuğu](docs/dock.png)
 
+![Optik cam kırılması testi](docs/lens.png)
+
 ![Nexora konsolu](docs/console.png)
 
 ![Hızlı kontrol paneli](docs/quick.png)
@@ -13,6 +15,13 @@
 Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya alt kenarında bulunan tek bir kompakt kapsülde birleştirir.
 
 ## Özellikler
+
+- Hızlı uygulama arama, basit hesap makinesi, takvim ve rahatsız etmeyin kontrolü.
+
+- GNOME üzerinde dock ve durum kapsülünde canlı optik kırılma: pencere ve masaüstü katmanlarını örnekleyen GLSL lens, renk ayrışması ve kenar ışığı.
+
+- Saat, ağ ve ses durumunu aynı optik cam dock yüzeyinde gösteren birleşik durum bölümü.
+- Yalnızca uygulamaları gösteren dock; uygulama durumları değişirken var olan simgeler yeniden oluşturulmaz.
 
 - Daha saydam, ayrı compositor cam katmanı ve komşu simge büyümesi, tıklama sıçraması ve yumuşak dock geçişleri.
 - Cam hızlı kontrol paneli: ses, Wi-Fi, görünüm ve ekran/Bluetooth ayarlarına erişim.
@@ -32,7 +41,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.5.1_all.deb
+sudo apt install ./nexora_0.7.0_all.deb
 nexora
 ```
 
@@ -51,7 +60,7 @@ GNOME 43 veya 44 üzerinde `.deb` paketini kurduktan sonra oturumu kapatıp tekr
 gnome-extensions enable nexora@predator65.github.io
 ```
 
-Yüzen uygulama çubuğu, GNOME favorilerini ve çalışan uygulamaları gösterir. Panel menüsündeki Yüzen uygulama çubuğu anahtarıyla dock açılıp kapatılabilir. Nexora dock açıkken GNOME paneli, Dash to Panel ve Dash to Dock tamamen gizlenir ve ekran kenarındaki ayrılmış alan bırakılır. Yalnızca Nexora dock görünür. Dock sonundaki geri yükleme düğmesine basıldığında sistem paneli eski konumuyla geri gelir; Nexora panel düğmesinden dock tekrar açılabilir.
+Yüzen uygulama çubuğu, GNOME favorilerini ve çalışan uygulamaları gösterir. Panel menüsündeki Yüzen uygulama çubuğu anahtarıyla dock açılıp kapatılabilir. Nexora dock açıkken GNOME paneli, Dash to Panel ve Dash to Dock tamamen gizlenir ve ekran kenarındaki ayrılmış alan bırakılır. Yalnızca Nexora dock görünür. Dock içindeki saat bölümüne sağ tıklayıp sistem çubuğunu geri getirme seçeneği seçildiğinde sistem paneli eski konumuyla geri gelir; Nexora panel düğmesinden dock tekrar açılabilir.
 
 Panelin sağındaki Nexora düğmesinden adayı, konsolu ve odak zamanlayıcısını yönetebilirsin. Cam görev çubuğu anahtarı, Dash to Panel kullanıyorsan onun renk, gradyan ve saydamlık seçeneklerine de uygulanır. Kapatıldığında önceki değerler geri yüklenir. GNOME'un hareket azaltma tercihi menü animasyonunu da etkiler. Qt adası yarı saydam çizilir, GNOME panel menüsü yerel compositor bulanıklığı kullanır.
 
@@ -63,6 +72,8 @@ nexora open
 nexora toggle
 nexora console
 nexora quick
+nexora search
+nexora calendar
 nexora timer --minutes 25
 nexora status
 nexora stop

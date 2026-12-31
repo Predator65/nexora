@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 'use strict';
 
-const { Clutter, Gio, GLib, GObject, Shell, St } = imports.gi;
+const { Clutter, Gio, GLib, GObject, GnomeDesktop, Meta, NM, Shell, St } = imports.gi;
+const Volume = imports.ui.status.volume;
 const Main = imports.ui.main;
 const AppFavorites = imports.ui.appFavorites;
 const PanelMenu = imports.ui.panelMenu;
@@ -159,6 +160,271 @@ class NativeDockHider {
     }
 }
 
+class NexoraStatus {
+    constructor(run, restorePanel) {
+        this._run = run;
+        this._restorePanel = restorePanel;
+        this._signals = [];
+        this._disposed = false;
+        this._sink = null;
+        this._sinkSignals = [];
+        this._networkSignals = [];
+        const row = new St.BoxLayout({ style_class: 'nexora-status-row', x_align: Clutter.ActorAlign.CENTER });
+        this.network = new St.Icon({ icon_name: 'network-offline-symbolic', style_class: 'nexora-status-icon' });
+        this.volume = new St.Icon({ icon_name: 'audio-volume-muted-symbolic', style_class: 'nexora-status-icon' });
+        this.clockLabel = new St.Label({ style_class: 'nexora-status-clock', y_align: Clutter.ActorAlign.CENTER });
+        row.add_child(this.network);
+        row.add_child(this.volume);
+        row.add_child(new St.Widget({ style_class: 'nexora-status-divider', y_expand: true }));
+        row.add_child(this.clockLabel);
+        this.button = new St.Button({ child: row, style_class: 'nexora-status-surface', accessible_name: 'Saat ve hızlı kontroller', button_mask: St.ButtonMask.ONE | St.ButtonMask.THREE, can_focus: true });
+        this.actor = this.button;
+        this.button.set_width(174);
+        this.button.connect('clicked', (_, mouseButton) => {
+            if (mouseButton === 3)
+                this.menu.toggle();
+            else
+                this._run(['quick']);
+        });
+        this.menu = new PopupMenu.PopupMenu(this.button, 0.5, St.Side.BOTTOM);
+        this.menu.actor.add_style_class_name('nexora-native-menu');
+        Main.uiGroup.add_child(this.menu.actor);
+        this.menu.actor.hide();
+        this._menuManager = Main.panel.menuManager;
+        this._menuManager.addMenu(this.menu);
+        this.menu.addAction('Hızlı kontroller', () => this._run(['quick']));
+        this.menu.addAction('Hızlı arama', () => this._run(['search']));
+        this.menu.addAction('Tüm uygulamalar', () => Main.overview.showApps());
+        this.menu.addAction('Takvim', () => this._run(['calendar']));
+        this.menu.addAction('Pencereleri göster', () => Main.overview.show());
+        this.menu.addAction('Dinamik ada', () => this._run(['open']));
+        this.menu.addAction('Konsol', () => this._run(['console']));
+        this.menu.addAction('25 dakika odaklan', () => this._run(['timer', '--minutes', '25']));
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this.menu.addAction('Sistem çubuğunu geri getir', () => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            if (!this._disposed)
+                this._restorePanel();
+            return GLib.SOURCE_REMOVE;
+        }));
+        this.clock = new GnomeDesktop.WallClock();
+        this._connect(this.clock, 'notify::clock', () => this._clockChanged());
+        this._clockChanged();
+        this._mixer = Volume.getMixerControl();
+        this._connect(this._mixer, 'default-sink-changed', () => this._readSink());
+        this._connect(this._mixer, 'state-changed', () => this._readSink());
+        this._readSink();
+        this._loadNetwork();
+
+    }
+
+    _connect(object, event, callback) {
+        this._signals.push([object, object.connect(event, callback)]);
+    }
+
+    _clockChanged() {
+        this.clockLabel.set_text(GLib.DateTime.new_now_local().format('%d %b  %H:%M'));
+    }
+
+    async _loadNetwork() {
+        try {
+            const client = await NM.Client.new_async(null);
+            if (this._disposed)
+                return;
+            this._network = client;
+            for (const signal of ['notify::primary-connection', 'notify::connectivity', 'notify::wireless-enabled'])
+                this._connect(client, signal, () => this._networkChanged());
+            this._networkChanged();
+        } catch (_) { /* NetworkManager may be unavailable. */ }
+    }
+
+    _networkChanged() {
+        for (const [object, signal] of this._networkSignals)
+            object.disconnect(signal);
+        this._networkSignals = [];
+        const connection = this._network.get_primary_connection();
+        const type = connection?.get_connection_type();
+        if (type === '802-11-wireless') {
+            const device = connection.get_devices().find(item => typeof item.get_active_access_point === 'function');
+            const access = device?.get_active_access_point();
+            if (device)
+                this._networkSignals.push([device, device.connect('notify::active-access-point', () => this._networkChanged())]);
+            if (access) {
+                const signalChanged = () => {
+                    const strength = access.strength;
+                    const level = strength < 30 ? 'weak' : strength < 60 ? 'ok' : strength < 80 ? 'good' : 'excellent';
+                    this.network.icon_name = `network-wireless-signal-${level}-symbolic`;
+                };
+                this._networkSignals.push([access, access.connect('notify::strength', signalChanged)]);
+                signalChanged();
+            } else {
+                this.network.icon_name = 'network-wireless-connected-symbolic';
+            }
+        } else {
+            this.network.icon_name = connection ? 'network-wired-symbolic' : 'network-offline-symbolic';
+        }
+    }
+
+    _readSink() {
+        for (const [stream, signal] of this._sinkSignals)
+            stream.disconnect(signal);
+        this._sinkSignals = [];
+        this._sink = this._mixer.get_default_sink();
+        if (this._sink) {
+            for (const signal of ['notify::volume', 'notify::is-muted'])
+                this._sinkSignals.push([this._sink, this._sink.connect(signal, () => this._volumeChanged())]);
+        }
+        this._volumeChanged();
+    }
+
+    _volumeChanged() {
+        const fraction = this._sink ? this._sink.volume / this._mixer.get_vol_max_norm() : 0;
+        this.volume.icon_name = !this._sink || this._sink.is_muted || !fraction ? 'audio-volume-muted-symbolic' :
+            fraction < 0.34 ? 'audio-volume-low-symbolic' : fraction < 0.67 ? 'audio-volume-medium-symbolic' : 'audio-volume-high-symbolic';
+    }
+
+    destroy() {
+        this._disposed = true;
+        this.menu.close();
+        this._menuManager.removeMenu(this.menu);
+        this.menu.destroy();
+        for (const [object, signal] of [...this._signals, ...this._sinkSignals, ...this._networkSignals])
+            object.disconnect(signal);
+        this.actor.destroy();
+    }
+}
+
+// The source is Mutter's window group, not a desktop screenshot. A local
+// GPU texture is sampled only inside the small glass surface. No frame timer,
+// screen capture API, disk image or network transfer is needed.
+const GlassLensEffect = GObject.registerClass(class GlassLensEffect extends Shell.GLSLEffect {
+    vfunc_build_pipeline() {
+        this.add_glsl_snippet(Shell.SnippetHook.FRAGMENT, `
+            uniform vec2 nexora_size;
+            uniform float nexora_radius;
+        `, `
+            vec2 size = max(nexora_size, vec2(1.0));
+            vec2 uv = cogl_tex_coord0_in.st;
+            vec2 p = uv * size - size * 0.5;
+            float radius = min(nexora_radius, min(size.x, size.y) * 0.5);
+            vec2 q = abs(p) - (size * 0.5 - vec2(radius));
+            float sdf = length(max(q, vec2(0.0))) + min(max(q.x,q.y),0.0) - radius;
+            vec2 n = q.x > 0.0 || q.y > 0.0
+                ? normalize(max(q,vec2(0.0001))) * sign(p)
+                : (q.x > q.y ? vec2(sign(p.x),0.0) : vec2(0.0,sign(p.y)));
+            float edge = 1.0 - smoothstep(0.0, 17.0, -sdf);
+            float bend = edge * edge * 13.0;
+            vec2 bent = clamp(uv - n * bend / size, vec2(0.002), vec2(0.998));
+            vec3 color = texture2D(cogl_sampler0, bent).rgb;
+            color.r = texture2D(cogl_sampler0, clamp(bent + n * edge * 1.3 / size, vec2(0.002), vec2(0.998))).r;
+            color.b = texture2D(cogl_sampler0, clamp(bent - n * edge * 1.3 / size, vec2(0.002), vec2(0.998))).b;
+            float coverage = 1.0 - smoothstep(-1.0, 0.5, sdf);
+            float highlight = edge * max(0.0, dot(n, normalize(vec2(-0.45,-1.0))));
+            color = mix(color, vec3(0.87,0.94,1.0), highlight * 0.27);
+            cogl_color_out = vec4(color * coverage, coverage) * cogl_color_in;
+        `, false);
+        this._sizeLocation = this.get_uniform_location('nexora_size');
+        this._radiusLocation = this.get_uniform_location('nexora_radius');
+        this._lastSize = null;
+    }
+
+    vfunc_paint_target(node, context) {
+        const actor = this.get_actor();
+        const size = actor ? `${actor.width}x${actor.height}` : null;
+        if (actor && this._lastSize !== size) {
+            this._lastSize = size;
+            this.set_uniform_float(this._sizeLocation, 2, [actor.width, actor.height]);
+            this.set_uniform_float(this._radiusLocation, 1, [22]);
+        }
+        super.vfunc_paint_target(node, context);
+    }
+});
+
+class RefractionSurface {
+    constructor() {
+        this.actor = new St.Widget({ layout_manager: new Clutter.FixedLayout(), clip_to_allocation: true,
+            x_expand: true, y_expand: true, reactive: false });
+        this.actor.add_effect_with_name('nexora-optical-lens', new GlassLensEffect());
+        this._clones = new Map();
+        this._signals = [];
+        this._x = 0;
+        this._y = 0;
+        this._connect(global.window_group, 'actor-added', () => this._rebuild());
+        this._connect(global.window_group, 'actor-removed', () => this._rebuild());
+        this._connect(global.display, 'restacked', () => this._rebuild());
+        const backgrounds = Main.layoutManager._backgroundGroup;
+        this._connect(backgrounds, 'actor-added', () => this._rebuild());
+        this._connect(backgrounds, 'actor-removed', () => this._rebuild());
+        this._rebuild();
+    }
+
+    _connect(object, signal, callback) {
+        this._signals.push([object, object.connect(signal, callback)]);
+    }
+
+    _rebuild() {
+        if (!global.window_group || !Main.layoutManager?._backgroundGroup)
+            return;
+        const backgroundGroup = Main.layoutManager._backgroundGroup;
+        const sources = [...backgroundGroup.get_children(), ...global.window_group.get_children().filter(child => child instanceof Meta.WindowActor)];
+        const wanted = new Set(sources);
+        for (const [source, record] of this._clones) {
+            if (!wanted.has(source)) {
+                this._remove(source, record);
+            }
+        }
+        for (const source of sources) {
+            let record = this._clones.get(source);
+            if (!record) {
+                const clone = new Clutter.Clone({ source, reactive: false });
+                this.actor.add_child(clone);
+                record = { clone, signals: [] };
+                for (const signal of ['notify::allocation', 'notify::visible', 'notify::mapped', 'notify::translation-x', 'notify::translation-y'])
+                    record.signals.push(source.connect(signal, () => this._alignSource(source, record)));
+                record.signals.push(source.connect('destroy', () => {
+                    this._clones.delete(source);
+                    clone.destroy();
+                }));
+                this._clones.set(source, record);
+            }
+            this.actor.set_child_above_sibling(record.clone, null);
+            this._alignSource(source, record);
+        }
+    }
+
+    _remove(source, record) {
+        this._clones.delete(source);
+        for (const signal of record.signals)
+            source.disconnect(signal);
+        record.clone.destroy();
+    }
+
+    _alignSource(source, record) {
+        const [x, y] = source.get_transformed_position();
+        const [width, height] = source.get_transformed_size();
+        record.clone.set_size(width, height);
+        record.clone.set_position(x - this._x, y - this._y);
+        record.clone.visible = source.visible && source.mapped &&
+            x + width > this._x && x < this._x + this.actor.width &&
+            y + height > this._y && y < this._y + this.actor.height;
+    }
+
+    align(x, y) {
+        this._x = x;
+        this._y = y;
+        for (const [source, record] of this._clones)
+            this._alignSource(source, record);
+    }
+
+    destroy() {
+        for (const [source, signal] of this._signals)
+            source.disconnect(signal);
+        for (const [source, record] of this._clones)
+            this._remove(source, record);
+        this._signals = [];
+        this.actor.destroy();
+    }
+}
+
 class NexoraDock {
     constructor(run, restorePanel) {
         this._run = run;
@@ -169,20 +435,24 @@ class NexoraDock {
         this._idle = 0;
         this._nativeDock = new NativeDockHider();
         this._tiles = [];
+        this._appDots = new Map();
+        this._signature = null;
+        this._status = new NexoraStatus(run, restorePanel);
         this.actor = new St.Widget({ layout_manager: new Clutter.BinLayout(), reactive: true });
+        this._lens = new RefractionSurface();
+        this.actor.add_child(this._lens.actor);
         this._glass = new St.Widget({ style_class: 'nexora-floating-dock', x_expand: true, y_expand: true });
         this._row = new St.BoxLayout({ style_class: 'nexora-dock-row', reactive: true });
         this.actor.add_child(this._glass);
         this.actor.add_child(this._row);
-        this.actor.set_pivot_point(0.5, 1);
-        if (Shell.BlurEffect && Shell.BlurMode) {
-            try {
-                this._glass.add_effect_with_name('nexora-dock-glass',
-                    new Shell.BlurEffect({ mode: Shell.BlurMode.BACKGROUND, sigma: 7, brightness: 1.0 }));
-            } catch (_) {
-                // The translucent gradient remains available without compositor blur.
+        this.actor.connect('button-press-event', (_, event) => {
+            if (event.get_button() === 3) {
+                this._status.menu.toggle();
+                return Clutter.EVENT_STOP;
             }
-        }
+            return Clutter.EVENT_PROPAGATE;
+        });
+        this.actor.set_pivot_point(0.5, 1);
         Main.layoutManager.addChrome(this.actor, { affectsStruts: false, trackFullscreen: true });
         this._connect(this._favorites, 'changed', () => this._queueRebuild());
         this._connect(this._appSystem, 'app-state-changed', () => this._queueRebuild());
@@ -214,12 +484,14 @@ class NexoraDock {
         const iconHolder = new St.Bin({ child: icon, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER });
         iconHolder.set_pivot_point(0.5, 1.0);
         box.add_child(iconHolder);
-        box.add_child(new St.Widget({ style_class: running ? 'nexora-dock-dot active' : 'nexora-dock-dot', x_align: Clutter.ActorAlign.CENTER }));
+        const dot = new St.Widget({ style_class: running ? 'nexora-dock-dot active' : 'nexora-dock-dot', x_align: Clutter.ActorAlign.CENTER });
+        box.add_child(dot);
         const button = new St.Button({ child: box, style_class: 'nexora-dock-button', accessible_name: label, can_focus: true, track_hover: true });
-        const tile = { button, iconHolder };
+        const tile = { button, iconHolder, dot, target: null };
         this._tiles.push(tile);
         button.connect('clicked', () => {
             if (St.Settings.get().enable_animations) {
+                tile.target = null;
                 iconHolder.remove_all_transitions();
                 iconHolder.ease({ translation_y: -15, scale_x: 1.24, scale_y: 1.24,
                     duration: 115, mode: Clutter.AnimationMode.EASE_OUT_QUAD,
@@ -242,6 +514,10 @@ class NexoraDock {
             const y = distance === 0 ? -9 : distance === 1 ? -3 : 0;
             const x = distance === 1 ? Math.sign(index - activeIndex) * 3 : 0;
             const holder = tile.iconHolder;
+            const target = `${scale}/${x}/${y}`;
+            if (tile.target === target)
+                return;
+            tile.target = target;
             holder.remove_all_transitions();
             if (St.Settings.get().enable_animations) {
                 holder.ease({ scale_x: scale, scale_y: scale, translation_x: x, translation_y: y,
@@ -255,13 +531,11 @@ class NexoraDock {
     }
 
     _rebuild() {
-        this._tiles = [];
-        this._row.destroy_all_children();
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor)
             return;
         const iconSize = monitor.width < 800 ? 35 : 43;
-        const maximum = Math.max(3, Math.min(13, Math.floor((monitor.width - 100) / (iconSize + 17)) - 4));
+        const maximum = Math.max(3, Math.min(13, Math.floor((monitor.width - 285) / (iconSize + 17)) - 1));
         const apps = [];
         const included = new Set();
         for (const app of [...this._favorites.getFavorites(), ...this._appSystem.get_running()]) {
@@ -272,19 +546,29 @@ class NexoraDock {
                 apps.push(app);
             }
         }
-        const overviewIcon = new St.Icon({ icon_name: 'view-app-grid-symbolic', icon_size: iconSize - 5, style_class: 'nexora-dock-grid' });
-        this._row.add_child(this._button(overviewIcon, 'Uygulamalar', () => Main.overview.showApps()));
+        const signature = `${iconSize}:${apps.map(app => app.get_id()).join(',')}`;
+        if (signature === this._signature) {
+            for (const app of apps) {
+                const dot = this._appDots.get(app.get_id());
+                dot?.set_style_class_name(app.get_state() === Shell.AppState.STOPPED ? 'nexora-dock-dot' : 'nexora-dock-dot active');
+            }
+            return;
+        }
+        this._signature = signature;
+        this._tiles = [];
+        this._appDots.clear();
+        if (this._status.actor.get_parent() === this._row)
+            this._row.remove_child(this._status.actor);
+        this._row.destroy_all_children();
+        const overviewIcon = new St.Icon({ icon_name: 'system-search-symbolic', icon_size: iconSize - 5, style_class: 'nexora-dock-grid' });
+        this._row.add_child(this._button(overviewIcon, 'Hızlı arama', () => this._run(['search'])));
         for (const app of apps) {
             const running = app.get_state() !== Shell.AppState.STOPPED;
             this._row.add_child(this._button(app.create_icon_texture(iconSize), app.get_name(), () => app.activate(), running));
+            this._appDots.set(app.get_id(), this._tiles[this._tiles.length - 1].dot);
         }
         this._row.add_child(new St.Widget({ style_class: 'nexora-dock-separator', y_expand: true }));
-        const nexoraIcon = new St.Icon({ icon_name: 'utilities-terminal-symbolic', icon_size: iconSize - 5, style_class: 'nexora-dock-brand' });
-        this._row.add_child(this._button(nexoraIcon, 'Nexora konsolu', () => this._run(['console'])));
-        const quickIcon = new St.Icon({ icon_name: 'preferences-system-symbolic', icon_size: iconSize - 7, style_class: 'nexora-dock-brand' });
-        this._row.add_child(this._button(quickIcon, 'Hızlı kontroller', () => this._run(['quick'])));
-        const settingsIcon = new St.Icon({ icon_name: 'view-restore-symbolic', icon_size: iconSize - 9, style_class: 'nexora-dock-brand' });
-        this._row.add_child(this._button(settingsIcon, 'Sistem çubuğunu geri getir', () => this._restorePanel()));
+        this._row.add_child(this._status.actor);
         this._position();
     }
 
@@ -293,9 +577,14 @@ class NexoraDock {
         if (!monitor)
             return;
         const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
-        const [, width] = this.actor.get_preferred_width(-1);
-        const [, height] = this.actor.get_preferred_height(width);
-        this.actor.set_position(Math.round(area.x + (area.width - width) / 2), Math.round(area.y + area.height - height - 12));
+        const [, width] = this._row.get_preferred_width(-1);
+        const [, height] = this._row.get_preferred_height(width);
+        this.actor.set_size(width, height);
+        this._lens.actor.set_size(width, height);
+        const x = Math.round(area.x + (area.width - width) / 2);
+        const y = Math.round(area.y + area.height - height - 12);
+        this.actor.set_position(x, y);
+        this._lens.align(x, y);
     }
 
     _animateIn() {
@@ -331,6 +620,8 @@ class NexoraDock {
         for (const [object, signal] of this._connections)
             object.disconnect(signal);
         Main.layoutManager.removeChrome(this.actor);
+        this._status.destroy();
+        this._lens.destroy();
         this.actor.destroy();
         this._nativeDock.destroy();
     }

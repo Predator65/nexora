@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Nexora: a native Linux desktop activity capsule."""
 import argparse
+import ast
+import operator
 import codecs
 import ctypes
 import ctypes.util
@@ -15,7 +17,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.5.1'
+VERSION = '0.7.0'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -313,9 +315,11 @@ class QuickPanel(QtWidgets.QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.processes = set()
+        QtWidgets.QApplication.instance().aboutToQuit.connect(self.shutdown)
         self.muted = False
         self.wifi_enabled = False
         self.dark = False
+        self.quiet = False
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(8, 4, 8, 8)
         self.date = QtWidgets.QLabel(objectName='title')
@@ -347,6 +351,9 @@ class QuickPanel(QtWidgets.QWidget):
             button.setEnabled(bool(shutil.which('gnome-control-center')))
             button.clicked.connect(lambda checked=False, value=page: QtCore.QProcess.startDetached('gnome-control-center', [value]))
             tiles.addWidget(button, 1, col)
+        self.quiet_button = QtWidgets.QPushButton('Bildirimler')
+        self.quiet_button.clicked.connect(lambda: self.run('gsettings', ['set', 'org.gnome.desktop.notifications', 'show-banners', 'true' if self.quiet else 'false'], self.refresh_quiet))
+        tiles.addWidget(self.quiet_button, 2, 0, 1, 2)
         layout.addLayout(tiles)
         self.error = QtWidgets.QLabel(objectName='secondary')
         layout.addWidget(self.error)
@@ -375,12 +382,28 @@ class QuickPanel(QtWidgets.QWidget):
         process.errorOccurred.connect(failed)
         process.start(program, args)
 
+    def shutdown(self):
+        for process in list(self.processes):
+            process.finished.disconnect()
+            process.errorOccurred.disconnect()
+            if process.state() != QtCore.QProcess.ProcessState.NotRunning:
+                process.kill()
+                process.waitForFinished(300)
+        self.processes.clear()
+
     def refresh(self):
         self.date.setText(QtCore.QLocale(QtCore.QLocale.Language.Turkish).toString(QtCore.QDateTime.currentDateTime(), 'dddd, d MMMM  ·  HH:mm'))
         self.error.clear()
         self.refresh_volume()
         self.refresh_wifi()
         self.refresh_theme()
+        self.refresh_quiet()
+
+    def refresh_quiet(self, *_):
+        def update(output):
+            self.quiet = output == "false"
+            self.quiet_button.setText("Rahatsız etmeyin · açık" if self.quiet else "Bildirimler · açık")
+        self.run("gsettings", ["get", "org.gnome.desktop.notifications", "show-banners"], update)
 
     def refresh_volume(self, *_):
         def update(output):
@@ -408,6 +431,94 @@ class QuickPanel(QtWidgets.QWidget):
             self.dark = 'prefer-dark' in output
             self.theme.setText('Koyu görünüm' if self.dark else 'Açık görünüm')
         self.run('gsettings', ['get', 'org.gnome.desktop.interface', 'color-scheme'], update)
+
+
+class SearchPanel(QtWidgets.QWidget):
+    """Search local installed apps and evaluate small arithmetic expressions."""
+    operations = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+                  ast.Div: operator.truediv, ast.Mod: operator.mod, ast.FloorDiv: operator.floordiv}
+
+    def __init__(self, launched, parent=None):
+        super().__init__(parent)
+        self.launched = launched
+        self.apps = None
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(10, 5, 10, 8)
+        self.input = QtWidgets.QLineEdit(placeholderText='Uygulama ara veya hesapla…')
+        self.input.setStyleSheet('background: rgba(220,235,255,38); border: 1px solid rgba(230,240,255,65); border-radius: 14px; padding: 13px; font-size: 15px;')
+        self.input.textChanged.connect(self.update_results)
+        self.input.returnPressed.connect(self.activate)
+        layout.addWidget(self.input)
+        self.results = QtWidgets.QListWidget()
+        self.results.setStyleSheet('QListWidget { background: transparent; border: 0; outline: 0; } QListWidget::item { padding: 8px; border-radius: 10px; } QListWidget::item:selected { background: rgba(190,220,255,55); }')
+        self.results.itemActivated.connect(lambda _: self.activate())
+        layout.addWidget(self.results, 1)
+
+    def _calculate(self, value):
+        def walk(node):
+            if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+                result = node.value
+            elif isinstance(node, ast.BinOp) and type(node.op) in self.operations:
+                result = self.operations[type(node.op)](walk(node.left), walk(node.right))
+            elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+                result = walk(node.operand) * (-1 if isinstance(node.op, ast.USub) else 1)
+            else:
+                raise ValueError()
+            if abs(result) > 1e15:
+                raise ValueError()
+            return result
+        if len(value) > 60 or not any(char in value for char in '+-*/%'):
+            return None
+        try:
+            return str(walk(ast.parse(value, mode='eval').body))
+        except (ValueError, SyntaxError, ArithmeticError):
+            return None
+
+    def prepare(self):
+        if self.apps is None:
+            try:
+                from gi.repository import Gio
+                self.apps = sorted((app for app in Gio.AppInfo.get_all() if app.should_show()), key=lambda app: app.get_display_name().casefold())
+            except ImportError:
+                self.apps = []
+        self.input.clear()
+        self.update_results('')
+
+    def update_results(self, query):
+        self.results.clear()
+        self.matches = []
+        query = query.strip().casefold()
+        result = self._calculate(query)
+        if result is not None:
+            self.matches.append(('calculation', result))
+            self.results.addItem('=  ' + result)
+        for app in (self.apps or []):
+            if query not in app.get_display_name().casefold():
+                continue
+            if len(self.matches) >= 12:
+                break
+            self.matches.append(('app', app))
+            item = QtWidgets.QListWidgetItem(app.get_display_name())
+            icon = app.get_icon()
+            if icon and hasattr(icon, 'get_names'):
+                item.setIcon(QtGui.QIcon.fromTheme(icon.get_names()[0]))
+            self.results.addItem(item)
+        if self.matches:
+            self.results.setCurrentRow(0)
+
+    def activate(self):
+        row = self.results.currentRow()
+        if row < 0 or row >= len(self.matches):
+            return
+        kind, value = self.matches[row]
+        if kind == 'calculation':
+            QtWidgets.QApplication.clipboard().setText(value)
+        else:
+            try:
+                value.launch([], None)
+                self.launched()
+            except Exception:
+                return
 
 
 class Island(QtWidgets.QWidget):
@@ -548,6 +659,16 @@ class Island(QtWidgets.QWidget):
         back_quick.clicked.connect(self.close_console)
         quick_layout.addWidget(back_quick)
         self.stack.addWidget(quick_page)
+        self.search_panel = SearchPanel(self.toggle)
+        self.stack.addWidget(self.search_panel)
+        calendar_page = QtWidgets.QWidget()
+        calendar_layout = QtWidgets.QVBoxLayout(calendar_page)
+        self.calendar = QtWidgets.QCalendarWidget(gridVisible=False)
+        calendar_layout.addWidget(self.calendar)
+        back_calendar = QtWidgets.QPushButton('‹  Etkinliklere dön')
+        back_calendar.clicked.connect(self.close_console)
+        calendar_layout.addWidget(back_calendar)
+        self.stack.addWidget(calendar_page)
         root.addWidget(self.stack)
         self.stack.hide()
         self.content_effect = QtWidgets.QGraphicsOpacityEffect(self.stack)
@@ -592,8 +713,8 @@ class Island(QtWidgets.QWidget):
 
     def target_rect(self, expanded):
         area = QtWidgets.QApplication.primaryScreen().availableGeometry()
-        width = min(area.width(), (590 if self.console_open else 475 if self.stack.currentIndex() == 2 else 465) if expanded else 230)
-        height = min(area.height(), (365 if self.console_open else 302 if self.stack.currentIndex() == 2 else 221) if expanded else 37)
+        width = min(area.width(), (590 if self.console_open else 510 if self.stack.currentIndex() in (3, 4) else 475 if self.stack.currentIndex() == 2 else 465) if expanded else 230)
+        height = min(area.height(), (365 if self.console_open else 395 if self.stack.currentIndex() in (3, 4) else 344 if self.stack.currentIndex() == 2 else 221) if expanded else 37)
         x = area.x() + (area.width() - width) // 2
         y = area.y() if self.edge == 'top' else area.bottom() - height + 1
         return QtCore.QRect(x, y, width, height)
@@ -719,6 +840,24 @@ class Island(QtWidgets.QWidget):
         self.expanded = True
         self.stack.setCurrentIndex(2)
         self.quick.refresh()
+        self.transition()
+        self.show()
+
+    def open_search(self):
+        self.console_open = False
+        self.expanded = True
+        self.stack.setCurrentIndex(3)
+        self.search_panel.prepare()
+        self.transition()
+        self.show()
+        self.activateWindow()
+        self.search_panel.input.setFocus()
+
+    def open_calendar(self):
+        self.console_open = False
+        self.expanded = True
+        self.stack.setCurrentIndex(4)
+        self.calendar.setSelectedDate(QtCore.QDate.currentDate())
         self.transition()
         self.show()
 
@@ -868,6 +1007,10 @@ def command(island, request):
         island.open_console()
     elif action == 'quick':
         island.open_quick()
+    elif action == 'search':
+        island.open_search()
+    elif action == 'calendar':
+        island.open_calendar()
     elif action == 'timer':
         minutes = int(request['minutes'])
         if not 1 <= minutes <= 1440:
@@ -910,7 +1053,7 @@ def send_request(request):
 
 def main():
     parser = argparse.ArgumentParser(description='Nexora — Linux etkinlik adası')
-    parser.add_argument('command', nargs='?', default='show', choices=['show', 'open', 'toggle', 'console', 'quick', 'timer', 'stop', 'status', 'quit'])
+    parser.add_argument('command', nargs='?', default='show', choices=['show', 'open', 'toggle', 'console', 'quick', 'search', 'calendar', 'timer', 'stop', 'status', 'quit'])
     parser.add_argument('--minutes', type=int, default=25)
     parser.add_argument('--edge', choices=['top', 'bottom'])
     parser.add_argument('--version', action='version', version=VERSION)
