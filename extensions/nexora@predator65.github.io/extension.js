@@ -29,7 +29,12 @@ class NativeDockHider {
     constructor() {
         this._hidden = new Map();
         this._sources = new Map();
+        this._panelLayout = null;
+        this._panelOriginal = new Map();
+        this._layoutStatePath = GLib.build_filenamev([GLib.get_user_config_dir(), 'Nexora', 'native-panel-layout.json']);
         this._extensionSignal = Main.extensionManager.connect('extension-state-changed', (_, extension) => {
+            if (extension.uuid === 'dash-to-panel@jderose9.github.com' && extension.state !== ExtensionUtils.ExtensionState.ENABLED)
+                this._restorePanelLayout();
             if (['dash-to-panel@jderose9.github.com', 'dash-to-dock@micxgx.gmail.com'].includes(extension.uuid))
                 this.refresh();
         });
@@ -56,13 +61,87 @@ class NativeDockHider {
         actor.hide();
     }
 
+    _moveSystemPanel() {
+        const extension = Main.extensionManager.lookup('dash-to-panel@jderose9.github.com');
+        if (this._panelLayout || extension?.state !== ExtensionUtils.ExtensionState.ENABLED)
+            return;
+        try {
+            const source = Gio.SettingsSchemaSource.new_from_directory(
+                GLib.build_filenamev([extension.path, 'schemas']), Gio.SettingsSchemaSource.get_default(), false);
+            const schema = source.lookup('org.gnome.shell.extensions.dash-to-panel', true);
+            if (!schema || !schema.has_key('panel-positions'))
+                return;
+            this._panelLayout = new Gio.Settings({ settings_schema: schema });
+            const positions = JSON.parse(this._panelLayout.get_string('panel-positions'));
+            const sizes = JSON.parse(this._panelLayout.get_string('panel-sizes'));
+            const elements = JSON.parse(this._panelLayout.get_string('panel-element-positions'));
+            const defaultElements = extension.imports.panelPositions.defaults;
+            for (const monitor of Main.layoutManager.monitors) {
+                positions[monitor.index] = 'TOP';
+                sizes[monitor.index] = 30;
+                elements[monitor.index] = (elements[monitor.index] || defaultElements).map(element =>
+                    ['taskbar', 'showAppsButton', 'desktopButton'].includes(element.element) ? { ...element, visible: false } : element);
+            }
+            let saved = {};
+            try {
+                const [ok, contents] = Gio.File.new_for_path(this._layoutStatePath).load_contents(null);
+                if (ok)
+                    saved = JSON.parse(imports.byteArray.toString(contents));
+            } catch (_) { /* First use. */ }
+            this._panelLayout.delay();
+            const snapshot = {};
+            for (const [key, value] of [['panel-element-positions', elements], ['panel-positions', positions], ['panel-sizes', sizes]]) {
+                const applied = new GLib.Variant('s', JSON.stringify(value));
+                let original = this._panelLayout.get_user_value(key);
+                if (saved[key]?.applied === this._panelLayout.get_string(key))
+                    original = saved[key].original === null ? null : new GLib.Variant('s', saved[key].original);
+                this._panelOriginal.set(key, { original, applied });
+                snapshot[key] = { original: original?.deep_unpack() ?? null, applied: applied.deep_unpack() };
+            }
+            GLib.mkdir_with_parents(GLib.path_get_dirname(this._layoutStatePath), 0o700);
+            GLib.file_set_contents(this._layoutStatePath, JSON.stringify(snapshot));
+            this._panelLayout.set_value('panel-element-positions', this._panelOriginal.get('panel-element-positions').applied);
+            this._panelLayout.apply();
+            for (const key of ['panel-positions', 'panel-sizes'])
+                this._panelLayout.set_value(key, this._panelOriginal.get(key).applied);
+            this._panelLayout.apply();
+        } catch (error) {
+            log(`Nexora: system bar position could not be changed: ${error.message}`);
+        }
+    }
+
+    _restorePanelLayout() {
+        if (!this._panelLayout)
+            return;
+        const settings = this._panelLayout;
+        this._panelLayout = null;
+        settings.delay();
+        for (const key of ['panel-positions', 'panel-sizes', 'panel-element-positions']) {
+            const record = this._panelOriginal.get(key);
+            if (!record || !settings.get_value(key).equal(record.applied))
+                continue;
+            if (record.original === null)
+                settings.reset(key);
+            else
+                settings.set_value(key, record.original);
+            if (key === 'panel-sizes')
+                settings.apply();
+        }
+        this._panelOriginal.clear();
+        settings.apply();
+        try { Gio.File.new_for_path(this._layoutStatePath).delete(null); } catch (_) { /* Already removed. */ }
+    }
+
     refresh() {
+        this._moveSystemPanel();
         const panel = global.dashToPanel;
         if (panel) {
             this._watchSource(panel, 'panels-created');
             for (const item of panel.panels || []) {
-                this._hideActor(item.taskbar?.actor);
-                this._hideActor(item.showAppsIconWrapper?.realShowAppsIcon);
+                if (!this._panelOriginal.has('panel-element-positions')) {
+                    this._hideActor(item.taskbar?.actor);
+                    this._hideActor(item.showAppsIconWrapper?.realShowAppsIcon);
+                }
             }
         }
         const dockExtension = Main.extensionManager.lookup('dash-to-dock@micxgx.gmail.com');
@@ -89,6 +168,7 @@ class NativeDockHider {
             actor.visible = record.visible;
         }
         this._hidden.clear();
+        this._restorePanelLayout();
     }
 }
 
@@ -105,7 +185,7 @@ class NexoraDock {
         if (Shell.BlurEffect && Shell.BlurMode) {
             try {
                 this.actor.add_effect_with_name('nexora-dock-glass',
-                    new Shell.BlurEffect({ mode: Shell.BlurMode.BACKGROUND, sigma: 8, brightness: 0.90 }));
+                    new Shell.BlurEffect({ mode: Shell.BlurMode.BACKGROUND, sigma: 16, brightness: 0.98 }));
             } catch (_) {
                 // The translucent gradient remains available without compositor blur.
             }
@@ -339,12 +419,12 @@ class NexoraButton extends PanelMenu.Button {
                 return;
             this._panelSettings = new Gio.Settings({ settings_schema: schema });
             const theme = {
-                'trans-use-custom-bg': ['b', true], 'trans-bg-color': ['s', '#18263c'],
-                'trans-use-custom-opacity': ['b', true], 'trans-panel-opacity': ['d', 0.56],
-                'trans-use-dynamic-opacity': ['b', true], 'trans-dynamic-anim-target': ['d', 0.81],
+                'trans-use-custom-bg': ['b', true], 'trans-bg-color': ['s', '#6584ac'],
+                'trans-use-custom-opacity': ['b', true], 'trans-panel-opacity': ['d', 0.18],
+                'trans-use-dynamic-opacity': ['b', true], 'trans-dynamic-anim-target': ['d', 0.62],
                 'trans-dynamic-anim-time': ['i', 280], 'trans-use-custom-gradient': ['b', true],
                 'trans-gradient-top-color': ['s', '#b3d2ff'], 'trans-gradient-top-opacity': ['d', 0.17],
-                'trans-gradient-bottom-color': ['s', '#0c182b'], 'trans-gradient-bottom-opacity': ['d', 0.23],
+                'trans-gradient-bottom-color': ['s', '#0c182b'], 'trans-gradient-bottom-opacity': ['d', 0.12],
             };
             this._panelSettings.delay();
             for (const [key, [type, value]] of Object.entries(theme)) {
@@ -415,7 +495,7 @@ class NexoraButton extends PanelMenu.Button {
         box.remove_all_transitions();
         if (!this._blur && Shell.BlurEffect && Shell.BlurMode) {
             try {
-                this._blur = new Shell.BlurEffect({ mode: Shell.BlurMode.BACKGROUND, sigma: 12, brightness: 0.86 });
+                this._blur = new Shell.BlurEffect({ mode: Shell.BlurMode.BACKGROUND, sigma: 19, brightness: 0.98 });
                 box.add_effect_with_name('nexora-glass', this._blur);
             } catch (_) {
                 this._blur = null;

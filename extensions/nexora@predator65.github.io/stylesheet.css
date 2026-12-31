@@ -10,7 +10,7 @@
 }
 .nexora-panel-mark { color: #b8d7ff; font-size: 15px; }
 .nexora-native-menu .popup-menu-content {
-    background-color: rgba(21, 33, 53, 0.77);
+    background-color: rgba(110, 142, 188, 0.27);
     border: 1px solid rgba(218, 235, 255, 0.40);
     border-radius: 22px;
     padding: 7px;
@@ -21,7 +21,7 @@
 .nexora-menu-action { border-radius: 12px; margin: 2px 3px; padding: 9px 12px; color: #e7efff; }
 .nexora-menu-action:hover, .nexora-menu-action:focus { background-color: rgba(176, 207, 255, 0.22); }
 #panel.nexora-glass-panel {
-    background-color: rgba(24, 38, 60, 0.56);
+    background-color: rgba(72, 100, 145, 0.19);
     background-gradient-direction: vertical;
     background-gradient-start: rgba(171, 205, 255, 0.15);
     background-gradient-end: rgba(9, 21, 39, 0.42);
@@ -29,15 +29,15 @@
     transition-duration: 280ms;
 }
 .nexora-floating-dock {
-    background-color: rgba(36, 55, 78, 0.68);
+    background-color: rgba(123, 156, 209, 0.20);
     background-gradient-direction: vertical;
-    background-gradient-start: rgba(126, 158, 193, 0.70);
-    background-gradient-end: rgba(24, 39, 58, 0.63);
-    border: 1px solid rgba(224, 239, 255, 0.60);
+    background-gradient-start: rgba(216, 233, 255, 0.30);
+    background-gradient-end: rgba(69, 93, 145, 0.24);
+    border: 1px solid rgba(239, 247, 255, 0.59);
     border-radius: 23px;
     padding: 7px 10px 5px;
     spacing: 5px;
-    box-shadow: 0 7px 24px rgba(0, 0, 0, 0.38);
+    box-shadow: 0 7px 24px rgba(0, 0, 0, 0.21);
 }
 .nexora-dock-button { border-radius: 12px; padding: 4px 4px 1px; }
 .nexora-dock-button:hover, .nexora-dock-button:focus { background-color: rgba(240, 249, 255, 0.13); }

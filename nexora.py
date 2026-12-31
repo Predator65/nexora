@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.4.1'
+VERSION = '0.4.2'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -348,7 +348,7 @@ class Island(QtWidgets.QWidget):
             QPushButton#header:hover { background: #222a35; }
             QPushButton#primary { background: #b8d7ff; color: #142031; border: 0; }
             QPushButton#primary:hover { background: #d0e5ff; }
-            QFrame#card { background: rgba(175, 194, 222, 12); border: 1px solid rgba(223, 236, 255, 24); border-radius: 17px; }
+            QFrame#card { background: rgba(207, 223, 255, 22); border: 1px solid rgba(232, 240, 255, 48); border-radius: 17px; }
             QPlainTextEdit#consoleOutput, QLineEdit#consoleInput { background: rgba(4, 11, 23, 128); border: 1px solid rgba(210, 230, 255, 48); border-radius: 11px; padding: 9px; font-family: "DejaVu Sans Mono"; font-size: 11px; color: #dcecff; selection-background-color: #426490; }
             QProgressBar { border: 0; border-radius: 3px; background: #343e4e; }
             QProgressBar::chunk { border-radius: 3px; background: #b8d7ff; }
@@ -514,14 +514,19 @@ class Island(QtWidgets.QWidget):
         outline.cubicTo(shoulder, 8, 12, 0, 0, 0)
         outline.closeSubpath()
         glass = QtGui.QLinearGradient(0, 0, width * .75, height)
-        glass.setColorAt(0, QtGui.QColor(34, 38, 48, 248))
-        glass.setColorAt(.35, QtGui.QColor(9, 11, 16, 246))
-        glass.setColorAt(1, QtGui.QColor(6, 8, 14, 248))
+        glass.setColorAt(0, QtGui.QColor(121, 150, 195, 112))
+        glass.setColorAt(.35, QtGui.QColor(45, 57, 91, 145))
+        glass.setColorAt(1, QtGui.QColor(23, 34, 64, 164))
         painter.fillPath(outline, glass)
+        sheen = QtGui.QLinearGradient(0, 0, width * .62, height)
+        sheen.setColorAt(0, QtGui.QColor(255, 255, 255, 68))
+        sheen.setColorAt(.45, QtGui.QColor(240, 250, 255, 0))
+        sheen.setColorAt(1, QtGui.QColor(255, 255, 255, 18))
+        painter.fillPath(outline, sheen)
         light = QtGui.QLinearGradient(0, 0, width, height)
-        light.setColorAt(0, QtGui.QColor(192, 215, 240, 100))
-        light.setColorAt(.45, QtGui.QColor(161, 192, 245, 46))
-        light.setColorAt(1, QtGui.QColor(220, 236, 255, 55))
+        light.setColorAt(0, QtGui.QColor(231, 243, 255, 170))
+        light.setColorAt(.45, QtGui.QColor(183, 207, 245, 55))
+        light.setColorAt(1, QtGui.QColor(233, 240, 255, 106))
         painter.setPen(QtGui.QPen(QtGui.QBrush(light), 1.2))
         painter.drawPath(outline)
 
@@ -623,7 +628,7 @@ class Island(QtWidgets.QWidget):
         return max(0, math.ceil(self.deadline - time.monotonic())) if self.deadline else 0
 
     def update_header(self):
-        parts = ['◈']
+        parts = []
         if self.console_open and self.expanded:
             parts.append('KONSOL')
         if self.deadline:
@@ -638,7 +643,8 @@ class Island(QtWidgets.QWidget):
         content = '  ·  '.join(parts)
         width = max(160, self.target_rect(self.expanded).width() - 52)
         content = self.header.fontMetrics().elidedText(content, QtCore.Qt.TextElideMode.ElideRight, width)
-        self.header.setText(content + ('  ⌃' if self.expanded else '  ⌄'))
+        self.header.setText(content)
+        self.header.setAccessibleName('Dinamik adayı daralt' if self.expanded else 'Dinamik adayı genişlet')
 
     def start_timer(self, minutes):
         self.duration = minutes

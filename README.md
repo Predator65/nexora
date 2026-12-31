@@ -27,7 +27,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.4.1_all.deb
+sudo apt install ./nexora_0.4.2_all.deb
 nexora
 ```
 
@@ -46,7 +46,7 @@ GNOME 43 veya 44 üzerinde `.deb` paketini kurduktan sonra oturumu kapatıp tekr
 gnome-extensions enable nexora@predator65.github.io
 ```
 
-Yüzen uygulama çubuğu, GNOME favorilerini ve çalışan uygulamaları gösterir. Panel menüsündeki Yüzen uygulama çubuğu anahtarıyla dock açılıp kapatılabilir. Nexora dock açıkken Dash to Panel uygulama simgeleri ve varsa Dash to Dock gizlenir; Nexora kapatıldığında eski görünüm geri gelir. Sistem panelinin saat ve durum kontrolleri kullanılabilir.
+Yüzen uygulama çubuğu, GNOME favorilerini ve çalışan uygulamaları gösterir. Panel menüsündeki Yüzen uygulama çubuğu anahtarıyla dock açılıp kapatılabilir. Nexora dock açıkken Dash to Panel uygulama simgeleri gizlenir ve durum çubuğu ekranın üstüne taşınır. Böylece altta yalnızca Nexora dock kalır. Dash to Dock da gizlenir; Nexora kapatıldığında önceki konum ve görünüm geri gelir.
 
 Panelin sağındaki Nexora düğmesinden adayı, konsolu ve odak zamanlayıcısını yönetebilirsin. Cam görev çubuğu anahtarı, Dash to Panel kullanıyorsan onun renk, gradyan ve saydamlık seçeneklerine de uygulanır. Kapatıldığında önceki değerler geri yüklenir. GNOME'un hareket azaltma tercihi menü animasyonunu da etkiler. Qt adası yarı saydam çizilir, GNOME panel menüsü yerel compositor bulanıklığı kullanır.
 
