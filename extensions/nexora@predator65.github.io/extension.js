@@ -29,17 +29,52 @@ class NativeDockHider {
     constructor() {
         this._hidden = new Map();
         this._sources = new Map();
-        this._panelLayout = null;
-        this._panelOriginal = new Map();
-        this._layoutStatePath = GLib.build_filenamev([GLib.get_user_config_dir(), 'Nexora', 'native-panel-layout.json']);
+        this._restorePreviousLayout();
         this._extensionSignal = Main.extensionManager.connect('extension-state-changed', (_, extension) => {
-            if (extension.uuid === 'dash-to-panel@jderose9.github.com' && extension.state !== ExtensionUtils.ExtensionState.ENABLED)
-                this._restorePanelLayout();
+            if (extension.uuid === 'dash-to-panel@jderose9.github.com' && extension.state === ExtensionUtils.ExtensionState.ENABLED)
+                this._restorePreviousLayout();
             if (['dash-to-panel@jderose9.github.com', 'dash-to-dock@micxgx.gmail.com'].includes(extension.uuid))
                 this.refresh();
         });
         this._monitorSignal = Main.layoutManager.connect('monitors-changed', () => this.refresh());
         this.refresh();
+    }
+
+    _restorePreviousLayout() {
+        // Migrate the reversible settings saved by Nexora 0.4.2. The native
+        // panel will now stay in its original position and simply be hidden.
+        const state = Gio.File.new_for_path(GLib.build_filenamev([
+            GLib.get_user_config_dir(), 'Nexora', 'native-panel-layout.json']));
+        if (!state.query_exists(null))
+            return;
+        const extension = Main.extensionManager.lookup('dash-to-panel@jderose9.github.com');
+        if (!extension)
+            return;
+        try {
+            const [ok, raw] = state.load_contents(null);
+            if (!ok)
+                return;
+            const snapshot = JSON.parse(imports.byteArray.toString(raw));
+            const source = Gio.SettingsSchemaSource.new_from_directory(
+                GLib.build_filenamev([extension.path, 'schemas']), Gio.SettingsSchemaSource.get_default(), false);
+            const settings = new Gio.Settings({ settings_schema: source.lookup('org.gnome.shell.extensions.dash-to-panel', true) });
+            settings.delay();
+            for (const key of ['panel-positions', 'panel-sizes', 'panel-element-positions']) {
+                const record = snapshot[key];
+                if (!record || settings.get_string(key) !== record.applied)
+                    continue;
+                if (record.original === null)
+                    settings.reset(key);
+                else
+                    settings.set_string(key, record.original);
+                if (key === 'panel-sizes')
+                    settings.apply();
+            }
+            settings.apply();
+            state.delete(null);
+        } catch (error) {
+            log(`Nexora: previous native panel layout could not be restored: ${error.message}`);
+        }
     }
 
     _watchSource(source, signal) {
@@ -49,100 +84,43 @@ class NativeDockHider {
     }
 
     _hideActor(actor) {
-        if (!actor || this._hidden.has(actor))
+        if (!actor)
             return;
-        const record = { visible: actor.visible, visibilitySignal: 0, destroySignal: 0 };
-        record.visibilitySignal = actor.connect('notify::visible', () => {
-            if (actor.visible)
-                actor.hide();
-        });
-        record.destroySignal = actor.connect('destroy', () => this._hidden.delete(actor));
-        this._hidden.set(actor, record);
+        let record = this._hidden.get(actor);
+        if (!record) {
+            record = { visible: actor.visible, tracking: null };
+            record.visibilitySignal = actor.connect('notify::visible', () => {
+                if (actor.visible)
+                    actor.hide();
+            });
+            record.destroySignal = actor.connect('destroy', () => this._hidden.delete(actor));
+            this._hidden.set(actor, record);
+        }
+        // GNOME reserves struts even for hidden chrome. Remove that reservation
+        // while keeping the actor registered so the native panel can restore.
+        const layout = Main.layoutManager;
+        const index = layout._findActor(actor);
+        if (index >= 0) {
+            const tracked = layout._trackedActors[index];
+            if (record.tracking !== tracked) {
+                record.tracking = tracked;
+                record.affectsStruts = tracked.affectsStruts;
+                record.affectsInputRegion = tracked.affectsInputRegion;
+            }
+            tracked.affectsStruts = false;
+            tracked.affectsInputRegion = false;
+        }
         actor.hide();
     }
 
-    _moveSystemPanel() {
-        const extension = Main.extensionManager.lookup('dash-to-panel@jderose9.github.com');
-        if (this._panelLayout || extension?.state !== ExtensionUtils.ExtensionState.ENABLED)
-            return;
-        try {
-            const source = Gio.SettingsSchemaSource.new_from_directory(
-                GLib.build_filenamev([extension.path, 'schemas']), Gio.SettingsSchemaSource.get_default(), false);
-            const schema = source.lookup('org.gnome.shell.extensions.dash-to-panel', true);
-            if (!schema || !schema.has_key('panel-positions'))
-                return;
-            this._panelLayout = new Gio.Settings({ settings_schema: schema });
-            const positions = JSON.parse(this._panelLayout.get_string('panel-positions'));
-            const sizes = JSON.parse(this._panelLayout.get_string('panel-sizes'));
-            const elements = JSON.parse(this._panelLayout.get_string('panel-element-positions'));
-            const defaultElements = extension.imports.panelPositions.defaults;
-            for (const monitor of Main.layoutManager.monitors) {
-                positions[monitor.index] = 'TOP';
-                sizes[monitor.index] = 30;
-                elements[monitor.index] = (elements[monitor.index] || defaultElements).map(element =>
-                    ['taskbar', 'showAppsButton', 'desktopButton'].includes(element.element) ? { ...element, visible: false } : element);
-            }
-            let saved = {};
-            try {
-                const [ok, contents] = Gio.File.new_for_path(this._layoutStatePath).load_contents(null);
-                if (ok)
-                    saved = JSON.parse(imports.byteArray.toString(contents));
-            } catch (_) { /* First use. */ }
-            this._panelLayout.delay();
-            const snapshot = {};
-            for (const [key, value] of [['panel-element-positions', elements], ['panel-positions', positions], ['panel-sizes', sizes]]) {
-                const applied = new GLib.Variant('s', JSON.stringify(value));
-                let original = this._panelLayout.get_user_value(key);
-                if (saved[key]?.applied === this._panelLayout.get_string(key))
-                    original = saved[key].original === null ? null : new GLib.Variant('s', saved[key].original);
-                this._panelOriginal.set(key, { original, applied });
-                snapshot[key] = { original: original?.deep_unpack() ?? null, applied: applied.deep_unpack() };
-            }
-            GLib.mkdir_with_parents(GLib.path_get_dirname(this._layoutStatePath), 0o700);
-            GLib.file_set_contents(this._layoutStatePath, JSON.stringify(snapshot));
-            this._panelLayout.set_value('panel-element-positions', this._panelOriginal.get('panel-element-positions').applied);
-            this._panelLayout.apply();
-            for (const key of ['panel-positions', 'panel-sizes'])
-                this._panelLayout.set_value(key, this._panelOriginal.get(key).applied);
-            this._panelLayout.apply();
-        } catch (error) {
-            log(`Nexora: system bar position could not be changed: ${error.message}`);
-        }
-    }
-
-    _restorePanelLayout() {
-        if (!this._panelLayout)
-            return;
-        const settings = this._panelLayout;
-        this._panelLayout = null;
-        settings.delay();
-        for (const key of ['panel-positions', 'panel-sizes', 'panel-element-positions']) {
-            const record = this._panelOriginal.get(key);
-            if (!record || !settings.get_value(key).equal(record.applied))
-                continue;
-            if (record.original === null)
-                settings.reset(key);
-            else
-                settings.set_value(key, record.original);
-            if (key === 'panel-sizes')
-                settings.apply();
-        }
-        this._panelOriginal.clear();
-        settings.apply();
-        try { Gio.File.new_for_path(this._layoutStatePath).delete(null); } catch (_) { /* Already removed. */ }
-    }
-
     refresh() {
-        this._moveSystemPanel();
+        // Hide the complete GNOME panel, including its background and tray.
+        this._hideActor(Main.layoutManager.panelBox);
         const panel = global.dashToPanel;
         if (panel) {
             this._watchSource(panel, 'panels-created');
-            for (const item of panel.panels || []) {
-                if (!this._panelOriginal.has('panel-element-positions')) {
-                    this._hideActor(item.taskbar?.actor);
-                    this._hideActor(item.showAppsIconWrapper?.realShowAppsIcon);
-                }
-            }
+            for (const item of panel.panels || [])
+                this._hideActor(item.panelBox);
         }
         const dockExtension = Main.extensionManager.lookup('dash-to-dock@micxgx.gmail.com');
         if (dockExtension?.state === ExtensionUtils.ExtensionState.ENABLED) {
@@ -153,6 +131,7 @@ class NativeDockHider {
                     this._hideActor(dock);
             }
         }
+        Main.layoutManager._queueUpdateRegions();
     }
 
     destroy() {
@@ -162,19 +141,28 @@ class NativeDockHider {
             try { source.disconnect(signal); } catch (_) { /* Source was already destroyed. */ }
         }
         this._sources.clear();
+        const layout = Main.layoutManager;
         for (const [actor, record] of this._hidden) {
             actor.disconnect(record.visibilitySignal);
             actor.disconnect(record.destroySignal);
+            const index = layout._findActor(actor);
+            if (index >= 0 && layout._trackedActors[index] === record.tracking) {
+                record.tracking.affectsStruts = record.affectsStruts;
+                record.tracking.affectsInputRegion = record.affectsInputRegion;
+            }
             actor.visible = record.visible;
+            if (index >= 0)
+                layout._updateActorVisibility(layout._trackedActors[index]);
         }
         this._hidden.clear();
-        this._restorePanelLayout();
+        layout._queueUpdateRegions();
     }
 }
 
 class NexoraDock {
-    constructor(run) {
+    constructor(run, restorePanel) {
         this._run = run;
+        this._restorePanel = restorePanel;
         this._appSystem = Shell.AppSystem.get_default();
         this._favorites = AppFavorites.getAppFavorites();
         this._connections = [];
@@ -244,7 +232,7 @@ class NexoraDock {
         if (!monitor)
             return;
         const iconSize = monitor.width < 800 ? 35 : 43;
-        const maximum = Math.max(3, Math.min(13, Math.floor((monitor.width - 100) / (iconSize + 17)) - 2));
+        const maximum = Math.max(3, Math.min(13, Math.floor((monitor.width - 100) / (iconSize + 17)) - 3));
         const apps = [];
         const included = new Set();
         for (const app of [...this._favorites.getFavorites(), ...this._appSystem.get_running()]) {
@@ -264,6 +252,8 @@ class NexoraDock {
         this.actor.add_child(new St.Widget({ style_class: 'nexora-dock-separator', y_expand: true }));
         const nexoraIcon = new St.Icon({ icon_name: 'utilities-terminal-symbolic', icon_size: iconSize - 5, style_class: 'nexora-dock-brand' });
         this.actor.add_child(this._button(nexoraIcon, 'Nexora konsolu', () => this._run(['console'])));
+        const settingsIcon = new St.Icon({ icon_name: 'view-restore-symbolic', icon_size: iconSize - 9, style_class: 'nexora-dock-brand' });
+        this.actor.add_child(this._button(settingsIcon, 'Sistem çubuğunu geri getir', () => this._restorePanel()));
         this._position();
     }
 
@@ -368,7 +358,10 @@ class NexoraButton extends PanelMenu.Button {
 
     _setDock(enabled) {
         if (enabled && !this._dock)
-            this._dock = new NexoraDock(args => this._run(args));
+            this._dock = new NexoraDock(args => this._run(args), () => {
+                this._dockToggle.setToggleState(false);
+                this._setDock(false);
+            });
         else if (!enabled && this._dock) {
             this._dock.destroy();
             this._dock = null;
