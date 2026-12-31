@@ -20,7 +20,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.8.3'
+VERSION = '0.9.0'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -36,6 +36,7 @@ class Media(QtCore.QObject):
         self.bus = QtDBus.QDBusConnection.sessionBus()
         self.service = None
         self.properties = {}
+        self.position_time = time.monotonic()
         self.debounce = QtCore.QTimer(self, singleShot=True, interval=120)
         self.debounce.timeout.connect(self.refresh)
         if self.bus.isConnected():
@@ -77,6 +78,7 @@ class Media(QtCore.QObject):
                 selected, properties = service, values
             if values.get('PlaybackStatus') == 'Playing':
                 break
+        self.position_time = time.monotonic()
         if selected != self.service or properties != self.properties:
             self.service, self.properties = selected, properties
             self.changed.emit()
@@ -93,6 +95,16 @@ class Media(QtCore.QObject):
     @property
     def playing(self):
         return self.properties.get('PlaybackStatus') == 'Playing'
+
+    def timeline(self):
+        try:
+            length = int(self.properties.get('Metadata', {}).get('mpris:length', 0)) / 1000000
+            position = int(self.properties.get('Position', 0)) / 1000000
+            if self.playing and 'Position' in self.properties:
+                position += max(0.0, time.monotonic() - self.position_time) * float(self.properties.get('Rate', 1.0))
+            return max(0.0, min(length, position)), max(0.0, length)
+        except (ValueError, TypeError, OverflowError):
+            return 0.0, 0.0
 
     def control(self, action):
         if not self.service:
@@ -111,6 +123,16 @@ def battery():
         except (OSError, ValueError):
             continue
     return None
+
+
+def charging():
+    for device in Path('/sys/class/power_supply').glob('*'):
+        try:
+            if (device / 'type').read_text().strip() == 'Battery':
+                return (device / 'status').read_text().strip() == 'Charging'
+        except OSError:
+            continue
+    return False
 
 
 def notify(summary, body):
@@ -347,6 +369,7 @@ class ControlTile(QtWidgets.QPushButton):
 
 class QuickPanel(QtWidgets.QWidget):
     """Event-driven controls for the actual Linux desktop session."""
+    open_network = QtCore.pyqtSignal()
     def __init__(self, parent=None):
         super().__init__(parent)
         self.processes = set()
@@ -356,6 +379,7 @@ class QuickPanel(QtWidgets.QWidget):
         self.dark = False
         self.quiet = False
         self.bluetooth_enabled = None
+        self.mic_muted = False
         self.brightness_value = None
         self.volume_value = None
         self._closing = False
@@ -397,7 +421,7 @@ class QuickPanel(QtWidgets.QWidget):
         brightness.setVisible(False)
         tiles = QtWidgets.QGridLayout()
         self.wifi = ControlTile('Wi-Fi')
-        self.wifi.clicked.connect(lambda: self.run('nmcli', ['radio', 'wifi', 'off' if self.wifi_enabled else 'on'], self.refresh_wifi))
+        self.wifi.clicked.connect(self.open_network.emit)
         self.wifi.setEnabled(False)
         self.theme = ControlTile('Görünüm')
         self.theme.clicked.connect(lambda: self.run('gsettings', ['set', 'org.gnome.desktop.interface', 'color-scheme', 'default' if self.dark else 'prefer-dark'], self.refresh_theme))
@@ -415,16 +439,22 @@ class QuickPanel(QtWidgets.QWidget):
         self.quiet_button = ControlTile('Bildirimler')
         self.quiet_button.clicked.connect(lambda: self.run('gsettings', ['set', 'org.gnome.desktop.notifications', 'show-banners', 'true' if self.quiet else 'false'], self.refresh_quiet))
         self.quiet_button.setEnabled(False)
-        tiles.addWidget(self.quiet_button, 2, 0, 1, 2)
+        tiles.addWidget(self.quiet_button, 2, 0)
+        self.microphone = ControlTile('Mikrofon')
+        self.microphone.setEnabled(False)
+        self.microphone.clicked.connect(lambda: self.run('wpctl', ['set-mute', '@DEFAULT_AUDIO_SOURCE@', 'toggle'], self.refresh_microphone))
+        tiles.addWidget(self.microphone, 2, 1)
         layout.addLayout(tiles)
         self.error = QtWidgets.QLabel(objectName='secondary')
         layout.addWidget(self.error)
 
-    def run(self, program, args, callback=None):
+    def run(self, program, args, callback=None, on_error=None):
         if self._closing:
             return
         if not shutil.which(program):
             self.error.setText(f'{program} kullanılamıyor')
+            if on_error:
+                on_error()
             return
         process = QtCore.QProcess(self)
         self.processes.add(process)
@@ -435,12 +465,16 @@ class QuickPanel(QtWidgets.QWidget):
                     callback(output)
             else:
                 self.error.setText(f'{program}: işlem tamamlanamadı')
+                if on_error:
+                    on_error()
             self.processes.discard(process)
             process.deleteLater()
         process.finished.connect(finished)
         def failed(error):
             if error == QtCore.QProcess.ProcessError.FailedToStart:
                 self.error.setText(f'{program} başlatılamadı')
+                if on_error:
+                    on_error()
                 self.processes.discard(process)
                 process.deleteLater()
         process.errorOccurred.connect(failed)
@@ -465,6 +499,15 @@ class QuickPanel(QtWidgets.QWidget):
         self.refresh_quiet()
         self.refresh_bluetooth()
         self.refresh_brightness()
+        self.refresh_microphone()
+
+    def refresh_microphone(self, *_):
+        def update(output):
+            self.mic_muted = "[MUTED]" in output
+            self.microphone.setText("Mikrofon kapalı" if self.mic_muted else "Mikrofon açık")
+            self.microphone.setEnabled(True)
+            self.microphone.set_active(not self.mic_muted)
+        self.run("wpctl", ["get-volume", "@DEFAULT_AUDIO_SOURCE@"], update)
 
     def refresh_quiet(self, *_):
         def update(output):
@@ -561,6 +604,78 @@ class QuickPanel(QtWidgets.QWidget):
             return
         self.brightness_value = value
         self.run('gdbus', self.brightness_arguments('Set') + [f'<int32 {value}>'], self.refresh_brightness)
+
+
+class NetworkPage(QtWidgets.QWidget):
+    def __init__(self, controls, go_back):
+        super().__init__()
+        self.controls = controls
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 5)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(QtWidgets.QLabel('Wi-Fi', objectName='title'), 1)
+        self.toggle = ControlTile('Durum kontrol ediliyor')
+        self.toggle.setEnabled(False)
+        self.toggle.clicked.connect(self.toggle_wifi)
+        top.addWidget(self.toggle)
+        layout.addLayout(top)
+        self.summary = QtWidgets.QLabel('Yakındaki ağlar', objectName='caption')
+        layout.addWidget(self.summary)
+        self.networks = QtWidgets.QListWidget()
+        self.networks.setStyleSheet('QListWidget { background: transparent; border: 0; color: #f1f5fc; font-size: 13px; } QListWidget::item { padding: 10px; margin: 3px; background: rgba(108,135,180,14); border: 1px solid rgba(195,217,255,24); border-radius: 12px; } QListWidget::item:selected { background: rgba(102,161,242,75); }')
+        layout.addWidget(self.networks, 1)
+        row = QtWidgets.QHBoxLayout()
+        back = QtWidgets.QPushButton('‹  Kontroller')
+        back.clicked.connect(go_back)
+        row.addWidget(back)
+        refresh = QtWidgets.QPushButton('Yenile')
+        refresh.clicked.connect(self.refresh)
+        row.addWidget(refresh)
+        settings = QtWidgets.QPushButton('Ağ ayarları')
+        settings.clicked.connect(lambda: QtCore.QProcess.startDetached('gnome-control-center', ['wifi']))
+        row.addWidget(settings)
+        layout.addLayout(row)
+        self.networks.itemActivated.connect(lambda _: QtCore.QProcess.startDetached('gnome-control-center', ['wifi']))
+
+    def refresh(self):
+        self.toggle.setEnabled(False)
+        self.controls.run('nmcli', ['radio', 'wifi'], self.update_state, lambda: self.summary.setText('Wi-Fi bilgisi kullanılamıyor'))
+
+    def update_state(self, output):
+        self.controls.wifi_enabled = output.strip() == 'enabled'
+        enabled = self.controls.wifi_enabled
+        self.toggle.setText('Açık' if enabled else 'Kapalı')
+        self.toggle.setEnabled(True)
+        self.toggle.set_active(enabled)
+        self.networks.clear()
+        if enabled:
+            self.summary.setText('Yakındaki ağlar yükleniyor…')
+            self.controls.run('nmcli', ['-t', '-e', 'yes', '-f', 'IN-USE,SSID,SIGNAL,SECURITY', 'device', 'wifi', 'list', '--rescan', 'no'], self.update_networks, lambda: self.summary.setText('Ağ listesi alınamadı'))
+        else:
+            self.summary.setText('Wi-Fi kapalı')
+
+    def update_networks(self, output):
+        self.networks.clear()
+        seen = set()
+        for line in output.splitlines():
+            fields = re.split(r'(?<!\\):', line)
+            if len(fields) != 4:
+                continue
+            active, ssid, strength, security = fields
+            ssid = ssid.replace(r'\:', ':').replace(r'\\', '\\')
+            if not ssid or ssid in seen:
+                continue
+            seen.add(ssid)
+            prefix = '●  ' if active == '*' else '○  '
+            label = f'{prefix}{ssid}   ·   %{strength}   {"🔒" if security and security != "--" else ""}'
+            self.networks.addItem(label)
+            if len(seen) >= 18:
+                break
+        self.summary.setText('Yakındaki ağlar' if seen else 'Görünür ağ bulunamadı')
+
+    def toggle_wifi(self):
+        self.toggle.setEnabled(False)
+        self.controls.run('nmcli', ['radio', 'wifi', 'off' if self.controls.wifi_enabled else 'on'], lambda _: self.refresh(), self.refresh)
 
 
 class FileSearchSignals(QtCore.QObject):
@@ -815,6 +930,7 @@ class Island(QtWidgets.QWidget):
         self.outside_clicks = OutsideClickWatcher(self)
         self.outside_clicks.pressed.connect(self.collapse_if_outside)
         self.power = battery()
+        self.is_charging = charging()
         self.media = Media(self)
         self.media.changed.connect(self.update_media)
         self.animation = QtCore.QPropertyAnimation(self, b'geometry', self)
@@ -861,8 +977,8 @@ class Island(QtWidgets.QWidget):
         media_row = QtWidgets.QHBoxLayout()
         self.art = QtWidgets.QLabel('♫')
         self.art.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.art.setFixedSize(46, 46)
-        self.art.setStyleSheet('background: #222735; color: #c2d7fa; border-radius: 9px; font-size: 23px;')
+        self.art.setFixedSize(57, 57)
+        self.art.setStyleSheet('background: #202630; color: #c2d7fa; border-radius: 15px; font-size: 23px;')
         self.art_url = None
         media_row.addWidget(self.art)
         media_text = QtWidgets.QVBoxLayout()
@@ -878,6 +994,11 @@ class Island(QtWidgets.QWidget):
             self.media_buttons[action] = button
             controls.addWidget(button)
         media_layout.addLayout(controls)
+        self.track_progress = QtWidgets.QProgressBar(textVisible=False, maximum=1000)
+        self.track_progress.setFixedHeight(4)
+        media_layout.addWidget(self.track_progress)
+        self.track_time = QtWidgets.QLabel('–:–', objectName='secondary')
+        media_layout.addWidget(self.track_time)
         activity_row = QtWidgets.QHBoxLayout()
         activity_row.setSpacing(7)
         activity_row.addWidget(media_card, 3)
@@ -927,6 +1048,7 @@ class Island(QtWidgets.QWidget):
         quick_layout = QtWidgets.QVBoxLayout(quick_page)
         quick_layout.setContentsMargins(5, 0, 5, 5)
         self.quick = QuickPanel()
+        self.quick.open_network.connect(self.open_network)
         quick_layout.addWidget(self.quick)
         back_quick = QtWidgets.QPushButton('‹  Etkinliklere dön')
         back_quick.clicked.connect(self.close_console)
@@ -956,6 +1078,8 @@ class Island(QtWidgets.QWidget):
         back_calendar.clicked.connect(self.close_console)
         calendar_layout.addWidget(back_calendar)
         self.stack.addWidget(calendar_page)
+        self.network_page = NetworkPage(self.quick, self.open_quick)
+        self.stack.addWidget(self.network_page)
         root.addWidget(self.stack)
         self.stack.hide()
         self.content_effect = QtWidgets.QGraphicsOpacityEffect(self.stack)
@@ -970,6 +1094,8 @@ class Island(QtWidgets.QWidget):
 
         self.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self.menu)
+        self.media_tick = QtCore.QTimer(self, interval=1000)
+        self.media_tick.timeout.connect(self.update_timeline)
         self.tick = QtCore.QTimer(self, interval=1000)
         self.tick.timeout.connect(self.update_timer)
         self.power_tick = QtCore.QTimer(self, interval=60000)
@@ -1000,8 +1126,8 @@ class Island(QtWidgets.QWidget):
 
     def target_rect(self, expanded):
         area = QtWidgets.QApplication.primaryScreen().availableGeometry()
-        width = min(area.width(), (590 if self.console_open else 510 if self.stack.currentIndex() in (3, 4) else 475 if self.stack.currentIndex() == 2 else 465) if expanded else 208)
-        height = min(area.height(), (365 if self.console_open else 395 if self.stack.currentIndex() in (3, 4) else 420 if self.stack.currentIndex() == 2 else 221) if expanded else 40)
+        width = min(area.width(), (590 if self.console_open else 510 if self.stack.currentIndex() in (3, 4) else 475 if self.stack.currentIndex() in (2, 5) else 480) if expanded else 226)
+        height = min(area.height(), (365 if self.console_open else 395 if self.stack.currentIndex() in (3, 4) else 420 if self.stack.currentIndex() in (2, 5) else 250) if expanded else 40)
         x = area.x() + (area.width() - width) // 2
         y = area.y() if self.edge == 'top' else area.bottom() - height + 1
         return QtCore.QRect(x, y, width, height)
@@ -1014,6 +1140,7 @@ class Island(QtWidgets.QWidget):
         if not self.expanded:
             self.stack.setCurrentIndex(0)
         self.content_effect.setEnabled(False)
+        self.update_timeline()
         self.update()
 
     def paintEvent(self, event):
@@ -1038,12 +1165,12 @@ class Island(QtWidgets.QWidget):
         outline.cubicTo(shoulder, 8, 10, 0, 0, 0)
         outline.closeSubpath()
         body = QtGui.QLinearGradient(rect.topLeft(), rect.bottomRight())
-        body.setColorAt(0.0, QtGui.QColor(30, 34, 43, 252))
-        body.setColorAt(.5, QtGui.QColor(8, 10, 15, 250))
+        body.setColorAt(0.0, QtGui.QColor(23, 29, 40, 255))
+        body.setColorAt(.5, QtGui.QColor(6, 8, 13, 255))
         body.setColorAt(1.0, QtGui.QColor(16, 21, 31, 250))
         painter.fillPath(outline, body)
         rim = QtGui.QLinearGradient(rect.topLeft(), rect.bottomRight())
-        rim.setColorAt(0, QtGui.QColor(210, 229, 251, 108))
+        rim.setColorAt(0, QtGui.QColor(210, 229, 251, 135))
         rim.setColorAt(.45, QtGui.QColor(151, 171, 198, 28))
         rim.setColorAt(1, QtGui.QColor(182, 205, 239, 72))
         painter.setPen(QtGui.QPen(QtGui.QBrush(rim), 1.1))
@@ -1056,6 +1183,7 @@ class Island(QtWidgets.QWidget):
         if not self.expanded:
             self.stack.setCurrentIndex(0)
         self.content_effect.setEnabled(False)
+        self.update_timeline()
 
     def transition(self):
         if self.expanded:
@@ -1070,7 +1198,7 @@ class Island(QtWidgets.QWidget):
             return
         self.content_effect.setEnabled(True)
         self.stack.show()
-        self.fade.setStartValue(0.0 if self.expanded else 1.0)
+        self.fade.setStartValue(0.0 if self.expanded else self.content_effect.opacity())
         self.fade.setEndValue(1.0 if self.expanded else 0.0)
         self.animation.setStartValue(self.geometry())
         target = self.target_rect(self.expanded)
@@ -1129,6 +1257,15 @@ class Island(QtWidgets.QWidget):
         self.transition()
         self.show()
 
+    def open_network(self):
+        self.console_open = False
+        self.expanded = True
+        self.stack.setCurrentIndex(5)
+        self.network_page.toggle.motion = not self.reduced_motion
+        self.network_page.refresh()
+        self.transition()
+        self.show()
+
     def open_search(self):
         self.console_open = False
         self.expanded = True
@@ -1155,7 +1292,8 @@ class Island(QtWidgets.QWidget):
 
     def refresh_power(self):
         self.power = battery()
-        self.power_label.setText(f'Pil %{self.power}' if self.power is not None else '')
+        self.is_charging = charging()
+        self.power_label.setText(("Şarj oluyor · " if self.is_charging else "Pil · ") + f"%{self.power}" if self.power is not None else "")
         self.update_header()
 
     def update_media(self):
@@ -1166,7 +1304,7 @@ class Island(QtWidgets.QWidget):
             image = QtGui.QPixmap()
             if local and Path(local).is_file():
                 reader = QtGui.QImageReader(local)
-                reader.setScaledSize(QtCore.QSize(46, 46))
+                reader.setScaledSize(QtCore.QSize(57, 57))
                 image = QtGui.QPixmap.fromImage(reader.read())
             if image.isNull():
                 self.art.clear()
@@ -1180,13 +1318,29 @@ class Island(QtWidgets.QWidget):
         self.media_buttons['PlayPause'].setEnabled(bool(self.media.properties.get('CanControl')))
         self.media_buttons['PlayPause'].setText('Ⅱ' if self.media.playing else '▶')
         self.update_header()
+        self.update_timeline()
+
+    def update_timeline(self):
+        position, length = self.media.timeline()
+        self.track_progress.setValue(round(position / length * 1000) if length else 0)
+        def stamp(seconds):
+            seconds = int(seconds)
+            return f'{seconds // 60}:{seconds % 60:02d}'
+        self.track_time.setText(f'{stamp(position)}  /  {stamp(length)}' if length else '—')
+        active = self.expanded and self.stack.currentIndex() == 0 and self.media.playing and length > 0
+        if active and not self.media_tick.isActive():
+            self.media_tick.start()
+        elif not active:
+            self.media_tick.stop()
 
     def seconds_remaining(self):
         return max(0, math.ceil(self.deadline - time.monotonic())) if self.deadline else 0
 
     def update_header(self):
         parts = []
-        if self.console_open and self.expanded:
+        if self.expanded and self.stack.currentIndex() == 5:
+            parts.append('Bağlantılar')
+        elif self.console_open and self.expanded:
             parts.append('KONSOL')
         if self.deadline:
             seconds = self.seconds_remaining()
@@ -1196,7 +1350,7 @@ class Island(QtWidgets.QWidget):
         if self.media.playing and self.media.title:
             parts.append('♫ ' + self.media.title)
         if self.power is not None:
-            parts.append(f'%{self.power}')
+            parts.append(('⚡ ' if self.is_charging else '') + f'%{self.power}')
         content = '  ·  '.join(parts)
         width = max(80, self.target_rect(self.expanded).width() - 38)
         content = self.header.fontMetrics().elidedText(content, QtCore.Qt.TextElideMode.ElideRight, width)
@@ -1299,6 +1453,8 @@ def command(island, request):
         island.open_console()
     elif action == 'quick':
         island.open_quick()
+    elif action == 'wifi':
+        island.open_network()
     elif action == 'search':
         island.open_search()
     elif action == 'calendar':
@@ -1347,7 +1503,7 @@ def send_request(request):
 
 def main():
     parser = argparse.ArgumentParser(description='Nexora — Linux etkinlik adası')
-    parser.add_argument('command', nargs='?', default='show', choices=['show', 'open', 'toggle', 'console', 'quick', 'search', 'calendar', 'settings', 'timer', 'stop', 'status', 'quit'])
+    parser.add_argument('command', nargs='?', default='show', choices=['show', 'open', 'toggle', 'console', 'quick', 'wifi', 'search', 'calendar', 'settings', 'timer', 'stop', 'status', 'quit'])
     parser.add_argument('--minutes', type=int, default=25)
     parser.add_argument('--edge', choices=['top', 'bottom'])
     parser.add_argument('--version', action='version', version=VERSION)

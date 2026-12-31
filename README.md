@@ -14,11 +14,15 @@
 
 ![Hızlı kontrol paneli](docs/quick.png)
 
+![Wi-Fi ağ paneli](docs/wifi.png)
+
 ![Görünüm ayarları](docs/settings.png)
 
 Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya alt kenarında bulunan tek bir kompakt kapsülde birleştirir.
 
 ## Özellikler
+
+- Animasyonlu Wi-Fi ağ ekranı, mikrofon sessize alma, gerçek medya ilerlemesi ve şarj durumu.
 
 - Koyu, ekran kenarına birleşen dinamik çentik; açılma ve kapanmada şekil geçişleri, hızlı kontrol kartlarında etkin durum animasyonları.
 
@@ -53,7 +57,7 @@ Nexora, medya oynatıcılarını ve odak zamanlayıcısını ekranın üst veya 
 ## Pardus kurulumu
 
 ```sh
-sudo apt install ./nexora_0.8.3_all.deb
+sudo apt install ./nexora_0.9.0_all.deb
 nexora
 ```
 
@@ -84,6 +88,7 @@ nexora open
 nexora toggle
 nexora console
 nexora quick
+nexora wifi
 nexora search
 nexora calendar
 nexora settings

@@ -194,6 +194,7 @@ class NexoraStatus {
         this._menuManager = Main.panel.menuManager;
         this._menuManager.addMenu(this.menu);
         this.menu.addAction('Hızlı kontroller', () => this._run(['quick']));
+        this.menu.addAction('Wi-Fi ağları', () => this._run(['wifi']));
         this.menu.addAction('Hızlı arama', () => this._run(['search']));
         this.menu.addAction('Tüm uygulamalar', () => Main.overview.showApps());
         this.menu.addAction('Takvim', () => this._run(['calendar']));
