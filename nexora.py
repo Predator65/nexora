@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtDBus, QtGui, QtNetwork, QtWidgets
 
-VERSION = '0.4.0'
+VERSION = '0.4.1'
 SERVER = f'nexora-{os.getuid()}'
 MPRIS = 'org.mpris.MediaPlayer2.'
 PLAYER_PATH = '/org/mpris/MediaPlayer2'
@@ -593,7 +593,7 @@ class Island(QtWidgets.QWidget):
 
     def refresh_power(self):
         self.power = battery()
-        self.power_label.setText(f'Pil %{self.power}' if self.power is not None else 'Nexora · Linux')
+        self.power_label.setText(f'Pil %{self.power}' if self.power is not None else '')
         self.update_header()
 
     def update_media(self):
@@ -633,8 +633,6 @@ class Island(QtWidgets.QWidget):
             parts.append('Süre doldu')
         if self.media.playing and self.media.title:
             parts.append('♫ ' + self.media.title)
-        if len(parts) == 1:
-            parts.append('NEXORA')
         if self.power is not None:
             parts.append(f'%{self.power}')
         content = '  ·  '.join(parts)

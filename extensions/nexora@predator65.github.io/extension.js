@@ -25,6 +25,73 @@ function launcher() {
     return ['/usr/bin/nexora'];
 }
 
+class NativeDockHider {
+    constructor() {
+        this._hidden = new Map();
+        this._sources = new Map();
+        this._extensionSignal = Main.extensionManager.connect('extension-state-changed', (_, extension) => {
+            if (['dash-to-panel@jderose9.github.com', 'dash-to-dock@micxgx.gmail.com'].includes(extension.uuid))
+                this.refresh();
+        });
+        this._monitorSignal = Main.layoutManager.connect('monitors-changed', () => this.refresh());
+        this.refresh();
+    }
+
+    _watchSource(source, signal) {
+        if (!source || this._sources.has(source))
+            return;
+        this._sources.set(source, source.connect(signal, () => this.refresh()));
+    }
+
+    _hideActor(actor) {
+        if (!actor || this._hidden.has(actor))
+            return;
+        const record = { visible: actor.visible, visibilitySignal: 0, destroySignal: 0 };
+        record.visibilitySignal = actor.connect('notify::visible', () => {
+            if (actor.visible)
+                actor.hide();
+        });
+        record.destroySignal = actor.connect('destroy', () => this._hidden.delete(actor));
+        this._hidden.set(actor, record);
+        actor.hide();
+    }
+
+    refresh() {
+        const panel = global.dashToPanel;
+        if (panel) {
+            this._watchSource(panel, 'panels-created');
+            for (const item of panel.panels || []) {
+                this._hideActor(item.taskbar?.actor);
+                this._hideActor(item.showAppsIconWrapper?.realShowAppsIcon);
+            }
+        }
+        const dockExtension = Main.extensionManager.lookup('dash-to-dock@micxgx.gmail.com');
+        if (dockExtension?.state === ExtensionUtils.ExtensionState.ENABLED) {
+            const manager = dockExtension.imports?.extension?.dockManager;
+            if (manager) {
+                this._watchSource(manager, 'docks-ready');
+                for (const dock of manager._allDocks || [])
+                    this._hideActor(dock);
+            }
+        }
+    }
+
+    destroy() {
+        Main.extensionManager.disconnect(this._extensionSignal);
+        Main.layoutManager.disconnect(this._monitorSignal);
+        for (const [source, signal] of this._sources) {
+            try { source.disconnect(signal); } catch (_) { /* Source was already destroyed. */ }
+        }
+        this._sources.clear();
+        for (const [actor, record] of this._hidden) {
+            actor.disconnect(record.visibilitySignal);
+            actor.disconnect(record.destroySignal);
+            actor.visible = record.visible;
+        }
+        this._hidden.clear();
+    }
+}
+
 class NexoraDock {
     constructor(run) {
         this._run = run;
@@ -32,6 +99,7 @@ class NexoraDock {
         this._favorites = AppFavorites.getAppFavorites();
         this._connections = [];
         this._idle = 0;
+        this._nativeDock = new NativeDockHider();
         this.actor = new St.BoxLayout({ style_class: 'nexora-floating-dock', reactive: true });
         this.actor.set_pivot_point(0.5, 1);
         if (Shell.BlurEffect && Shell.BlurMode) {
@@ -146,6 +214,7 @@ class NexoraDock {
             object.disconnect(signal);
         Main.layoutManager.removeChrome(this.actor);
         this.actor.destroy();
+        this._nativeDock.destroy();
     }
 }
 
